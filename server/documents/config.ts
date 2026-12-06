@@ -197,6 +197,7 @@ export function createServerLargeFiles(engine: LargeFilesEngine = resolveLargeFi
   };
   return engine === "npm"
     ? { engine, files: createPackageLargeFiles({
+      requireOwner: false,
       ...options,
       ...packageIngestOptions(),
       budget: environmentBudget(),

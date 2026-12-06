@@ -32,7 +32,9 @@ import type {
   ChatStreamRequest,
   ChatToolId,
   LargeFilesEvent,
+  AnswerChip,
 } from "../../shared/contracts";
+import { citationsOf } from "llm-large-files/client";
 import { IMAGE_MODEL_ID, IMAGE_MODEL_REGION, contentWithPresentationNotes } from "../../shared/chat-tools";
 import { compactDebugValue } from "../../shared/debug";
 import { EMPTY_LARGE_FILES_RUN, LargeFilesActivity, applyLargeFilesEvent } from "../components/LargeFilesActivity";
@@ -115,6 +117,7 @@ async function messageHistory(messages: ChatMessage[]): Promise<ChatStreamReques
         role: message.role,
         // A plan or deck made in this turn goes along as a note, so the model has its id later.
         content: contentWithPresentationNotes(message.content, message.presentations),
+        ...(message.role === "assistant" && message.modelText ? { modelText: contentWithPresentationNotes(message.modelText, message.presentations) } : {}),
         ...(files.length ? { files } : {}),
       };
     }));
@@ -536,6 +539,8 @@ export function ChatPage() {
     let thinkingSummary = "";
     const steps: string[] = [];
     let largeFiles = EMPTY_LARGE_FILES_RUN;
+    // The chips of the answer so far: each `citation` event, then all of them with the result.
+    let citations: AnswerChip[] = [];
     const sources: NonNullable<ChatMessage["sources"]> = [];
     const searchSuggestions: string[] = [];
     let generatedImages: ChatGeneratedImage[] = [];
@@ -582,14 +587,25 @@ export function ChatPage() {
           const next = applyLargeFilesEvent(largeFiles, event);
           const changed = next.calls !== largeFiles.calls || next.notes !== largeFiles.notes || next.usage !== largeFiles.usage;
           largeFiles = next;
+          let chips: Partial<ChatMessage> = {};
+          if (event.type === "citation") {
+            citations = [...citations, { anchor: event.anchor, sources: event.sources }];
+            chips = { citations };
+          } else if (event.type === "run.finish") {
+            if (event.result.anchors) citations = citationsOf(event.result);
+            chips = { ...(citations.length ? { citations } : {}), ...(event.result.modelText ? { modelText: event.result.modelText } : {}) };
+          }
           updateDebug({
             ...debug,
             response: { ...debug.response, events: withLargeFilesEvent(debug.response.events ?? [], event) },
-          }, changed ? {
-            ...(next.calls.length ? { largeFileCalls: next.calls } : {}),
-            ...(next.notes.length ? { largeFileNotes: next.notes } : {}),
-            ...(next.usage ? { largeFileUsage: next.usage } : {}),
-          } : {});
+          }, {
+            ...(changed ? {
+              ...(next.calls.length ? { largeFileCalls: next.calls } : {}),
+              ...(next.notes.length ? { largeFileNotes: next.notes } : {}),
+              ...(next.usage ? { largeFileUsage: next.usage } : {}),
+            } : {}),
+            ...chips,
+          });
         },
         onOpen(response) {
           updateDebug({
@@ -997,6 +1013,8 @@ export function ChatPage() {
                           <MarkdownMessage
                             complete={message.status !== "streaming"}
                             wrapAsMermaid={message.tool === "graph"}
+                            citations={message.citations}
+                            language={directionFor(message.content) === "rtl" ? "he" : "en"}
                           >
                             {message.content}
                           </MarkdownMessage>

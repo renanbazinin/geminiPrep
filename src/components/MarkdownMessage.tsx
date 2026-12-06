@@ -1,9 +1,11 @@
 import { Check, Copy } from "lucide-react";
 import mermaid from "mermaid";
-import { Children, isValidElement, useEffect, useId, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { Children, isValidElement, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import type { AnswerChip } from "../../shared/contracts";
+import { Chip, ChipSources, chipElements, type ChipLanguage } from "./CitationChips";
 
 let mermaidConfigured = false;
 
@@ -93,11 +95,24 @@ export function MarkdownMessage({
   children,
   complete = true,
   wrapAsMermaid = false,
+  citations,
+  language = "en",
 }: {
   children: string;
   complete?: boolean;
   wrapAsMermaid?: boolean;
+  /** The chips of an answer about files: `children` holds a token, ⟦1⟧, where each one goes. */
+  citations?: readonly AnswerChip[];
+  language?: ChipLanguage;
 }) {
+  // A token is drawn as a chip by its number; its card opens once its chip is known.
+  const chips = useMemo(() => {
+    const byLabel = new Map((citations ?? []).map((citation) => [citation.anchor.label, citation]));
+    const chip = ({ label }: { label?: number | string }) => <Chip label={Number(label)} citation={byLabel.get(Number(label))} language={language} />;
+    // "cite-chip" is the plugin's own element, so it is no key of the renderer's type.
+    return { "cite-chip": chip } as Components;
+  }, [citations, language]);
+
   if (wrapAsMermaid && !hasMermaidFence(children)) {
     const source = children.trim();
     if (!source) return null;
@@ -106,10 +121,12 @@ export function MarkdownMessage({
   }
 
   return (
+    <>
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
-      rehypePlugins={[rehypeSanitize]}
+      rehypePlugins={[rehypeSanitize, chipElements]}
       components={{
+        ...chips,
         pre: ({ children: preChildren }) => {
           const mermaidSource = mermaidSourceFromPre(preChildren);
           if (mermaidSource && complete) return <MermaidBlock source={mermaidSource} />;
@@ -122,5 +139,7 @@ export function MarkdownMessage({
     >
       {children}
     </ReactMarkdown>
+    {citations?.length && complete ? <ChipSources citations={citations} language={language} /> : null}
+    </>
   );
 }

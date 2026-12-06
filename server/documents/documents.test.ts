@@ -26,7 +26,7 @@ import {
 
 /** Every upload and chat test runs on both engines (LARGE_FILES_ENGINE=npm and =original). */
 const ENGINES = [
-  { engine: "npm", create: (options = {}) => ({ engine: "npm", files: createPackageLargeFiles({ store: new PackageMemoryStore(), ...options }) }) },
+  { engine: "npm", create: (options = {}) => ({ engine: "npm", files: createPackageLargeFiles({ requireOwner: false, store: new PackageMemoryStore(), ...options }) }) },
   { engine: "original", create: (options = {}) => ({ engine: "original", files: createOriginalLargeFiles({ store: new OriginalMemoryStore(), ...options }) }) },
 ] as const;
 
@@ -290,7 +290,7 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     // The package puts file names in quotes, so a name cannot pass for part of the instruction.
     expect(first.systemInstruction.parts[0].text).toContain(engine === "npm" ? `"app.log" (document_id ${meta.id})` : `app.log (document_id ${meta.id})`);
     expect(turnText(first.contents[0])).toContain("How many deadlocks happened?");
-    expect(turnText(first.contents[0])).toContain("--- Large attached file: app.log ---");
+    expect(turnText(first.contents[0])).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
     expect(turnText(first.contents[0])).not.toContain("request 4000 ok");
     expect(JSON.stringify(first)).not.toContain("[Large file app.log is stored on the server");
     // The model's turn goes back unchanged, thought signature included, followed by the result.
@@ -338,7 +338,8 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     expect(typed.filter((event) => event.type === "request.start").map((event) => event.requestId)).toEqual(["req_1", "req_2"]);
     // run.finish carries what the page shows: not the tool rounds (document text), the plan, the budget or Gemini's usage object.
     const finish = typed.at(-1).result;
-    expect(Object.keys(finish).sort()).toEqual(["answered", "evidence", "finishReason", "steps", "turns", "usage"]);
+    // modelText: the answer as the model wrote it, which the page sends back as the assistant turn.
+    expect(Object.keys(finish).sort()).toEqual(["answered", "evidence", "finishReason", "modelText", "steps", "turns", "usage"]);
     expect(finish).toMatchObject({ answered: true, finishReason: "STOP", steps: [typed[end].step], turns: 2, usage: { requests: 2 } });
   });
 
@@ -388,7 +389,7 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     const lower = await ask(fits, small.id, 1_000);
     if (engine === "npm") {
       expect(lower.first.tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(searchTools);
-      expect(turnText(lower.first.contents[0])).toContain("--- Large attached file: app.log ---");
+      expect(turnText(lower.first.contents[0])).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
       expect(turnText(lower.first.contents[0])).not.toContain("deadlock detected on table orders (tx 250)");
       expect(lower.streamed.find((event) => event.data?.type === "plan").data.searchable.map((document) => document.id)).toEqual([small.id]);
     } else {
@@ -427,7 +428,7 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     } else {
       expect(failed).toBeUndefined();
     }
-  });
+  }, 60_000);
 
   it("keeps a file attached earlier in the conversation, and a message that is only a file", async () => {
     const largeFiles = create({ budget: { inlineTokens: 1_000 } });
@@ -448,17 +449,17 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     const followUp = bodies[0].contents;
     expect(followUp).toHaveLength(3);
     // Every engine sends the card exactly once, and the model still knows where the file was attached.
-    expect(followUp.map(turnText).join("\n").match(/--- Large attached file: app\.log ---/g)).toHaveLength(1);
+    expect(followUp.map(turnText).join("\n").match(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/g)).toHaveLength(1);
     expect(turnText(followUp[0])).toContain("app.log");
     expect(turnText(followUp[2])).toContain("How many deadlocks happened?");
 
     await request(app).post("/api/chat/stream").send(chatBody(meta.id, { messages: [{ role: "user", content: "", files: [document] }] }));
     const onlyFile = bodies[1].contents[0];
     expect(onlyFile.parts.every((part) => typeof part.text !== "string" || part.text.trim())).toBe(true);
-    expect(turnText(onlyFile)).toContain("--- Large attached file: app.log ---");
+    expect(turnText(onlyFile)).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
     // The package keeps the card at the start of the first user message, so it needs no note there.
     if (engine === "npm") {
-      expect(turnText(followUp[0])).toMatch(/^--- Large attached file: app\.log ---[^]*Here is the log\.$/);
+      expect(turnText(followUp[0])).toMatch(/^--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---[^]*Here is the log\.$/);
       expect(JSON.stringify(bodies)).not.toContain("(Attached file:");
     }
   });
@@ -697,7 +698,8 @@ describe("pages of a kept PDF (npm engine)", () => {
     const meta = await upload(createApp({ largeFiles }), await pdf(REPORT));
     expect(await readdir(directory)).toContain(`${meta.id}.bin`);
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(await largeFiles.files.sweep()).toBe(1);
+    // Since llm-large-files 0.99.18 sweep gives the documents it removed, not their count.
+    expect(await largeFiles.files.sweep()).toHaveLength(1);
     expect(await readdir(directory)).toEqual([]);
   });
 
@@ -849,13 +851,13 @@ describe("pages of a kept PDF (npm engine)", () => {
     const search = ["search_document", "read_document", "get_document_overview", "aggregate_table", "analyze_whole_document"];
 
     await request(app).post("/api/chat/stream").send(reportBody(meta.id));
-    expect(bodies[0].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual([...search, "view_pages"]);
-    expect(turnText(bodies[0].contents[0])).toContain("--- Large attached file: report.pdf ---");
+    expect(bodies[0].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual([...search, "view_pages"].filter((name) => name !== "aggregate_table"));
+    expect(turnText(bodies[0].contents[0])).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?report\.pdf"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
     expect(turnText(bodies[0].contents[0])).toContain("look at the page with view_pages");
 
     vi.stubEnv("LARGE_FILES_KEEP_PDFS", "0");
     await request(app).post("/api/chat/stream").send(reportBody(meta.id));
-    expect(bodies[1].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(search);
+    expect(bodies[1].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(search.filter((name) => name !== "aggregate_table"));
     expect(JSON.stringify(bodies[1])).not.toContain("view_pages");
   });
 

@@ -78,6 +78,7 @@ const OUTCOMES: Record<ToolOutcome, { mark: string; label: string }> = {
   refused: { mark: "–", label: "Refused" },
   not_run: { mark: "–", label: "Not run" },
   already_shown: { mark: "↺", label: "Already shown" },
+  redacted: { mark: "–", label: "Redacted" },
 };
 
 const MAX_RANGES = 5;

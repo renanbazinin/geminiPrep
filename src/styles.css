@@ -683,3 +683,21 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .deck-plan-slides li { grid-template-columns: 84px minmax(0, 1fr); }
   .deck-thumb { width: 84px; }
 }
+
+/* Chips of an answer about files (llm-large-files 0.99.19). */
+.chip { user-select: none; font: inherit; font-size: 0.72em; line-height: 1.5; vertical-align: super; min-width: 1.5em; padding: 0 0.42em; margin-inline-start: 2px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-3); color: var(--accent-strong); cursor: pointer; }
+.chip:hover, .chip[aria-expanded="true"] { border-color: var(--accent); color: var(--text); }
+.chip-static { cursor: default; vertical-align: baseline; display: inline-block; text-align: center; }
+.chip-wrap { position: relative; display: inline-block; }
+.chip-card-left { left: 0; }
+.chip-card-right { right: 0; }
+.chip-card { position: absolute; top: 1.7em; z-index: 20; display: grid; gap: 10px; width: max-content; max-width: min(30rem, 80vw); padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); font-size: 0.86rem; font-weight: 400; line-height: 1.45; text-align: start; }
+.chip-source, .chip-place, .chip-note, .chip-lines, .chip-line { display: block; }
+.chip-place { color: var(--accent-strong); font-size: 0.8rem; }
+.chip-note { color: #d6b36a; font-size: 0.8rem; }
+.chip-lines { margin-top: 6px; padding: 6px 8px; border-inline-start: 2px solid var(--accent); background: var(--surface); border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; max-height: 12rem; overflow: auto; }
+.chip-sources { margin-top: 12px; font-size: 0.86rem; }
+.chip-sources summary { cursor: pointer; color: var(--accent-strong); }
+.chip-sources ul { margin: 6px 0 0; padding-inline-start: 1.2em; }
+.chip-sources ul ul { list-style: none; padding-inline-start: 0.4em; }
+.chip-sources li { margin: 3px 0; }
