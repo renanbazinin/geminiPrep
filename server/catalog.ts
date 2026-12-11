@@ -40,9 +40,21 @@ export const VERTEX_MODELS: ModelOption[] = [
   { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite", family: "2.5" },
 ];
 
+export const VERTEX_GEMINI_4_PROBE_MODELS: ModelOption[] = [
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", family: "4.x" },
+  { id: "gemini-4-neon", label: "Gemini 4 Neon", family: "4.x" },
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon", family: "4.x" },
+  PRO_MODEL,
+  { id: "gemini-4-neon-cyber-permissive", label: "Gemini 4 Neon for Cyber", family: "4.x" },
+  { id: "gemini-4-carbon-cyber-permissive", label: "Gemini 4 Carbon for Cyber", family: "4.x" },
+  { id: "gemini-4-argon-cyber-permissive", label: "Gemini 4 Argon for Cyber", family: "4.x" },
+];
+
 export const VERTEX_IMAGE_MODELS: ModelOption[] = [
+  // Google Cloud image model IDs, verified 2026-09-08; see docs/tests/regions.en.md.
   { id: IMAGE_MODEL_ID, label: "Gemini 3.1 Flash Image", family: "image" },
   { id: "gemini-3.1-flash-lite-image", label: "Gemini 3.1 Flash-Lite Image", family: "image" },
+  { id: "gemini-3-pro-image", label: "Gemini 3 Pro Image", family: "image" },
   { id: "gemini-2.5-flash-image", label: "Gemini 2.5 Flash Image", family: "image" },
 ];
 
@@ -123,7 +135,7 @@ export function resolveProbeRegions(): RegionOption[] {
 }
 
 export function resolveProbeModels(): ModelOption[] {
-  const catalog = [...VERTEX_MODELS, PRO_MODEL, ...VERTEX_IMAGE_MODELS];
+  const catalog = [...VERTEX_GEMINI_4_PROBE_MODELS, ...VERTEX_MODELS, ...VERTEX_IMAGE_MODELS];
   return extendCatalog(envIdList("VERTEX_PROBE_MODELS"), catalog, (id) => ({
     id,
     label: id,

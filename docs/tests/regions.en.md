@@ -33,7 +33,24 @@ The Regions test uses OAuth/ADC. `GEMINI_API_KEY` is unrelated to this test.
 | US multi-region | `aiplatform.us.rep.googleapis.com` |
 | Single region | `{region}-aiplatform.googleapis.com` |
 
-Each call sends `ping` with temperature `0` and a maximum of 16 output tokens. Flash Image models also set `responseModalities: ["TEXT", "IMAGE"]` and a higher token cap, because a text-only request would fail even in a region that serves the model.
+Each call sends `ping`. Text probes cap output at 16 tokens. Gemini 4 probes use `LOW` thinking and omit temperature. Gemini Image probes use `responseModalities: ["TEXT", "IMAGE"]` and a 4,096-token output cap. A successful response checks endpoint availability even if no image is returned.
+
+The **Gemini 4** group includes Hydrogen, Neon, Carbon, and Argon, plus the allowlisted Cyber variants of Neon, Carbon, and Argon. Access depends on your project and selected location. Gemini 4 Live and Live Translate use a separate audio API. [Google Cloud endpoint catalog](https://docs.cloud.google.com/gemini/platform/resources/locations)
+
+## Gemini image models
+
+The **Gemini Image** group includes these Google Cloud model IDs, verified on September 8, 2026:
+
+| Model | Model ID |
+| --- | --- |
+| Gemini 3.1 Flash Image (Nano Banana 2) | `gemini-3.1-flash-image` |
+| Gemini 3.1 Flash-Lite Image (Nano Banana 2 Lite) | `gemini-3.1-flash-lite-image` |
+| Gemini 3 Pro Image (Nano Banana Pro) | `gemini-3-pro-image` |
+| Gemini 2.5 Flash Image (Nano Banana) | `gemini-2.5-flash-image` |
+
+Google documents these models and the text/image response settings in its [image generation guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/image-generation). Check the [model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) for retirement dates. The matrix probes your selected locations rather than assuming regional availability from the catalog.
+
+`VERTEX_PROBE_MODELS` replaces the built-in model list. If your `.env` specifies it, add the model IDs you want or remove the override to use the complete catalog. Restart the server after changing `.env`, then reload the Regions page.
 
 ## Verdicts
 

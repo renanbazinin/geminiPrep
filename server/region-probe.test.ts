@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import {
   BUILTIN_DEFAULT_REGION_IDS,
+  VERTEX_GEMINI_4_PROBE_MODELS,
   VERTEX_MODELS,
   VERTEX_IMAGE_MODELS,
   VERTEX_REGIONS,
@@ -31,7 +32,6 @@ import {
 } from "./region-probe.js";
 import { getVertexAccessToken, resetVertexTokenCache } from "./vertex-auth.js";
 import { createApp } from "./app.js";
-import { PRO_MODEL } from "../shared/gemini-4.js";
 
 const PROJECT_ENV_KEYS = ["GCP_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GCP_PROJECT_ID"];
 const PROBE_ENV_KEYS = [
@@ -167,17 +167,19 @@ describe("probeRegionModel", () => {
     expect(cell.url).toContain("europe-west4-aiplatform");
   });
 
-  it("sends responseModalities when probing a Flash Image model", async () => {
+  it.each(VERTEX_IMAGE_MODELS)("sends image generation settings when probing $id", async (model) => {
     const fetchImpl = vi.fn(async () => vertexOk());
     await probeRegionModel({
       token: "t",
       project: "p",
       region,
-      model: { id: "gemini-2.5-flash-image", label: "Gemini 2.5 Flash Image" },
+      model,
       fetchImpl,
     });
     const body = JSON.parse(fetchImpl.mock.calls[0][1].body);
     expect(body.generationConfig.responseModalities).toEqual(["TEXT", "IMAGE"]);
+    expect(body.generationConfig.maxOutputTokens).toBe(VERTEX_IMAGE_PROBE_MAX_OUTPUT_TOKENS);
+    expect(fetchImpl.mock.calls[0][0]).toContain(`/models/${model.id}:generateContent`);
   });
 
   it("keeps the API message when a region does not serve the model", async () => {
@@ -269,13 +271,15 @@ describe("env-driven catalogs", () => {
 
   it("uses the built-in catalogs when nothing is configured", () => {
     expect(resolveProbeRegions()).toEqual(VERTEX_REGIONS);
-    expect(resolveProbeModels()).toEqual([...VERTEX_MODELS, PRO_MODEL, ...VERTEX_IMAGE_MODELS]);
+    expect(resolveProbeModels()).toEqual([...VERTEX_GEMINI_4_PROBE_MODELS, ...VERTEX_MODELS, ...VERTEX_IMAGE_MODELS]);
     expect(resolveProbeModels().map((m) => m.id)).toEqual(expect.arrayContaining([
       "gemini-3.1-flash-image",
       "gemini-3.1-flash-lite-image",
+      "gemini-3-pro-image",
       "gemini-2.5-flash-image",
     ]));
     expect(resolveVertexChatModels().some((m) => m.id.includes("-image"))).toBe(false);
+    expect(resolveVertexChatModels().some((m) => m.id === "gemini-4-neon")).toBe(false);
     expect(resolveDefaultRegionIds()).toEqual(BUILTIN_DEFAULT_REGION_IDS);
     expect(resolveProbeTimeoutMs()).toBe(30000);
     expect(resolveProbeConcurrency()).toBe(8);
@@ -414,6 +418,16 @@ describe("region probe endpoints", () => {
     expect(res.body.needsProject).toBe(false);
     expect(res.body.regions.length).toBe(VERTEX_REGIONS.length);
     expect(res.body.defaultRegionIds).toContain("eu");
+    expect(res.body.models.filter((model) => model.family === "4.x").map((model) => model.id)).toEqual([
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-4-argon",
+      "gemini-4-neon-cyber-permissive",
+      "gemini-4-carbon-cyber-permissive",
+      "gemini-4-argon-cyber-permissive",
+    ]);
+    expect(res.body.models.filter((model) => model.family === "image")).toEqual(VERTEX_IMAGE_MODELS);
   });
 
   it("GET /api/tests/regions/config asks for a project when the env has none", async () => {
@@ -426,5 +440,28 @@ describe("region probe endpoints", () => {
     const res = await request(createApp()).post("/api/tests/regions/run").send({});
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/No Google Cloud project/);
+  });
+
+  it("POST /api/tests/regions/run uses the Gemini 4 generation settings for selected models", async () => {
+    await getVertexAccessToken({
+      authImpl: { getClient: async () => ({ getAccessToken: async () => "test-token" }) },
+    });
+    const fetchImpl = vi.fn(async () => vertexOk());
+    const models = ["gemini-4-hydrogen", "gemini-4-neon"];
+    const res = await request(createApp({ fetchImpl })).post("/api/tests/regions/run")
+      .send({ project: "test-project", regions: ["global"], models });
+
+    expect(res.status).toBe(200);
+    expect(res.body.cells.map(({ modelId, verdict }) => [modelId, verdict])).toEqual(
+      models.map((id) => [id, "available"]),
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(models.length);
+    for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
+      expect(url).toContain(`/locations/global/publishers/google/models/${models[index]}:generateContent`);
+      expect(JSON.parse(init.body).generationConfig).toEqual({
+        maxOutputTokens: 16,
+        thinkingConfig: { thinkingLevel: "LOW" },
+      });
+    }
   });
 });

@@ -33,7 +33,24 @@
 | multi-region ארה״ב | `aiplatform.us.rep.googleapis.com` |
 | אזור יחיד | `{region}-aiplatform.googleapis.com` |
 
-כל קריאה שולחת `ping` עם טמפרטורה `0` ועד 16 טוקני פלט. מודלי Flash Image גם מגדירים `responseModalities: ["TEXT", "IMAGE"]` ומכסת טוקנים גבוהה יותר, כי בקשת טקסט בלבד תיכשל גם באזור שמגיש את המודל.
+כל קריאה שולחת `ping`. בדיקות טקסט מוגבלות ל־16 טוקני פלט. בדיקות Gemini 4 משתמשות ברמת חשיבה `LOW` ומשמיטות את הטמפרטורה. בדיקות Gemini Image משתמשות ב־`responseModalities: ["TEXT", "IMAGE"]` ובמגבלה של 4,096 טוקני פלט. תגובה מוצלחת מעידה על זמינות נקודת הקצה גם אם לא התקבלה תמונה.
+
+קבוצת **Gemini 4** כוללת את Hydrogen, Neon, Carbon ו־Argon, וכן גרסאות Cyber של Neon, Carbon ו־Argon הזמינות לפרויקטים שאושרו. הגישה תלויה בפרויקט ובמיקום שנבחר. Gemini 4 Live ו־Live Translate משתמשים ב־API נפרד לאודיו. [קטלוג נקודות הקצה של Google Cloud](https://docs.cloud.google.com/gemini/platform/resources/locations)
+
+## מודלי תמונה של Gemini
+
+קבוצת **Gemini Image** כוללת את מזהי המודלים הבאים ב־Google Cloud, שנבדקו מול התיעוד ב־8 בספטמבר 2026:
+
+| מודל | מזהה מודל |
+| --- | --- |
+| Gemini 3.1 Flash Image (Nano Banana 2) | `gemini-3.1-flash-image` |
+| Gemini 3.1 Flash-Lite Image (Nano Banana 2 Lite) | `gemini-3.1-flash-lite-image` |
+| Gemini 3 Pro Image (Nano Banana Pro) | `gemini-3-pro-image` |
+| Gemini 2.5 Flash Image (Nano Banana) | `gemini-2.5-flash-image` |
+
+המודלים והגדרות הפלט מתועדים ב[מדריך יצירת התמונות של Google](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/image-generation). מועדי פרישה מופיעים ב[תיעוד מחזור חיי המודלים](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions). המטריצה בודקת את המיקומים שנבחרו; הופעה בקטלוג אינה מבטיחה זמינות בכל אזור.
+
+המשתנה `VERTEX_PROBE_MODELS` מחליף את רשימת ברירת המחדל. אם הוא מוגדר אצלך ב־`.env`, הוסף את המזהים של המודלים שברצונך לבדוק או הסר את ההגדרה כדי להשתמש בקטלוג המלא. לאחר שינוי `.env`, הפעל מחדש את השרת ורענן את דף האזורים.
 
 ## פסקי דין
 

@@ -26,7 +26,7 @@ const copy = {
     copyMarkdown: "Copy Markdown", copied: "Copied", available: "Available", notServed: "Not served", denied: "Denied", timeout: "Timeout", elapsed: "Elapsed",
     rollup: "Available regions per model", none: "None in this selection", http: "HTTP status", latency: "Latency", retried: "Retried", yes: "Yes", no: "No", noResponse: "No response", endpoint: "Endpoint", providerMessage: "Provider message", close: "Close details",
     groups: { global: "Global", eu: "Europe", us: "United States", asia: "Asia Pacific", other: "Other" },
-    families: { "3.x": "Gemini 3", "2.5": "Gemini 2.5", image: "Flash Image", other: "Other" },
+    families: { "4.x": "Gemini 4", "3.x": "Gemini 3", "2.5": "Gemini 2.5", image: "Gemini Image", other: "Other" },
     verdicts: { available: "Available", quota: "Quota hit — model exists", unavailable: "Not served here", denied: "Permission denied", timeout: "Timed out", error: "Error" },
   },
   he: {
@@ -41,7 +41,7 @@ const copy = {
     copyMarkdown: "העתקת Markdown", copied: "הועתק", available: "זמין", notServed: "לא מוגש", denied: "נדחה", timeout: "חריגה מהזמן", elapsed: "משך",
     rollup: "אזורים זמינים לפי מודל", none: "אין באזורי הבחירה", http: "סטטוס HTTP", latency: "זמן תגובה", retried: "ניסיון חוזר", yes: "כן", no: "לא", noResponse: "אין תגובה", endpoint: "נקודת קצה", providerMessage: "הודעת הספק", close: "סגירת פרטים",
     groups: { global: "גלובלי", eu: "אירופה", us: "ארצות הברית", asia: "אסיה והפסיפיק", other: "אחר" },
-    families: { "3.x": "Gemini 3", "2.5": "Gemini 2.5", image: "Flash Image", other: "אחר" },
+    families: { "4.x": "Gemini 4", "3.x": "Gemini 3", "2.5": "Gemini 2.5", image: "Gemini Image", other: "אחר" },
     verdicts: { available: "זמין", quota: "מכסה — המודל קיים", unavailable: "לא מוגש כאן", denied: "הרשאה נדחתה", timeout: "חריגה מהזמן", error: "שגיאה" },
   },
 } as const;

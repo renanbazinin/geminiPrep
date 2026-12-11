@@ -6,6 +6,7 @@ import type {
   RegionSummary,
   RegionVerdict,
 } from "../shared/contracts.js";
+import { isGemini4Model } from "../shared/gemini-4.js";
 import {
   VERTEX_MODELS,
   VERTEX_REGIONS,
@@ -49,11 +50,12 @@ export function buildVertexProbeBody(
   modelId?: string,
 ): Record<string, unknown> {
   const image = Boolean(modelId && isImageModelId(modelId));
+  const gemini4 = Boolean(modelId && !image && isGemini4Model(modelId));
   return {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: {
       maxOutputTokens: image ? VERTEX_IMAGE_PROBE_MAX_OUTPUT_TOKENS : 16,
-      temperature: 0,
+      ...(gemini4 ? { thinkingConfig: { thinkingLevel: "LOW" } } : { temperature: 0 }),
       ...(image ? { responseModalities: ["TEXT", "IMAGE"] } : {}),
     },
   };
