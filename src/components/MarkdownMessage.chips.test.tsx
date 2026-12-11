@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import mermaid from "mermaid";
 import { useLayoutEffect } from "react";
@@ -436,6 +436,53 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
       boxes["chip-wrap"] = { left: 300, width: 20 };
       fireEvent(window, new Event("resize"));
       expect(placeOf(card)).toEqual({ left: "-460px", room: "984px" });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("puts a card in its place in the very draw that shows its lines: not while drawing, and not a moment later", async () => {
+    const user = userEvent.setup();
+    // The card's box follows what the card holds: narrow with "Loading…", wide with its lines.
+    const boxes: Record<string, { left: number; width: number }> = { list: { left: 280, width: 1000 }, "chip-wrap": { left: 800, width: 20 } };
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const name = this.className.split(" ")[0]!;
+      const { left, width } = name === "chip-card" ? { left: 0, width: this.querySelector(".chip-lines") ? 480 : 85 } : boxes[name] ?? { left: 0, width: 0 };
+      return { left, right: left + width, width, top: 0, bottom: 0, height: 0, x: left, y: 0, toJSON: () => ({}) };
+    });
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    // The cited lines come when the test says so, with no wait of the answer's own to read them.
+    let arrive = () => {};
+    const lines = { document: { id: "doc_1", name: "note.txt" }, version: "v1", lines: [{ n: 2, text: "The door code changed to 4471." }], truncated: false };
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      arrive = () => resolve({ ok: true, status: 200, headers: new Headers(), json: async () => lines } as Response);
+    })));
+    // A component of the test's own, drawn after the answer. Its layout effect runs in the draw itself:
+    // after the answer's layout effects, and before any later effect, timer or microtask.
+    const seen: string[] = [];
+    function AfterTheAnswer({ draw }: { draw: number }) {
+      useLayoutEffect(() => {
+        const card = document.querySelector<HTMLElement>(".chip-card");
+        if (card?.querySelector(".chip-lines")) seen.push(card.style.left);
+      });
+      return <span data-draw={draw} />;
+    }
+    // One element for the answer: React does not draw the chip again when only the test's component changes,
+    // so the card is placed by the draw of its lines alone.
+    const answer = <div className="list" style={{ overflowY: "auto" }}><MarkdownMessage citations={[chip(1, 2)]} complete={false}>{"The code is 4471⟦1⟧."}</MarkdownMessage></div>;
+    try {
+      const view = render(<>{answer}<AfterTheAnswer draw={0} /></>);
+      await user.click(screen.getByRole("button", { name: "Sources: note.txt, line 2" }));
+      const card = view.container.querySelector<HTMLElement>(".chip-card")!;
+      expect(card.style.left).toBe("-65px");
+      // The lines and the test's component are drawn in one draw.
+      await act(async () => {
+        arrive();
+        await new Promise((done) => setTimeout(done, 0));
+        view.rerender(<>{answer}<AfterTheAnswer draw={1} /></>);
+      });
+      expect(screen.getByText("The door code changed to 4471.")).toBeTruthy();
+      expect(seen).toEqual(["-460px"]);
     } finally {
       rect.mockRestore();
     }

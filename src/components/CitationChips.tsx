@@ -71,8 +71,9 @@ function SourceView({ source, language, drawn }: { source: PageSource; language:
     // The source of a key and version is the same source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.key, source.version]);
-  // The lines make the card wider. It is put in its place in the draw that shows them, so the
-  // browser never lays it out where it was: there it would pass the edge of the list for a moment.
+  // The lines make the card wider. It is put in its place in the draw that shows them: the only
+  // layout with the wide card where it was is the one that measures it here. No frame shows it
+  // there, past the edge of the list, and the browser tells the observer nothing of the list.
   useLayoutEffect(drawn, [lines, drawn]);
   const note = card.state !== "ok" ? words[card.state] : !card.shown ? words.notShown : undefined;
   return (
