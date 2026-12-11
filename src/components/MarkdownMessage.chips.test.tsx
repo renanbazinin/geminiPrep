@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import mermaid from "mermaid";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnswerChip } from "../../shared/contracts";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -93,6 +94,10 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     expect(plain.container.querySelector(".chip")).toBeNull();
     expect(plain.container.textContent).toBe("In this paper ⟦7⟧ is the meaning of term 7.");
     plain.unmount();
+    // Also after an address: no space is added to a text that has no chips.
+    const address = render(<MarkdownMessage>{"See https://example.com/a⟦7⟧ now."}</MarkdownMessage>);
+    expect(address.container.textContent).toBe("See https://example.com/a⟦7⟧ now.");
+    address.unmount();
     const code = render(<MarkdownMessage citations={[chip(1, 2)]}>{"The code⟦1⟧ prints `x⟦1⟧`:\n\n```\nrow ⟦1⟧ of the table\n```"}</MarkdownMessage>);
     expect(code.container.querySelectorAll("button.chip")).toHaveLength(1);
     expect(code.container.querySelector("p code")?.textContent).toBe("x⟦1⟧");
@@ -272,6 +277,31 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("keeps a hovered card when its chip is drawn anew under the mouse: the element it was hears nothing more", async () => {
+    const user = userEvent.setup();
+    const citations = [chip(1, 2)];
+    // What the browser does once the new chip is on the page, before any later task of React's: it says what is under the mouse.
+    let duringTheDraw = () => {};
+    function Browser() {
+      useLayoutEffect(() => duringTheDraw());
+      return null;
+    }
+    const view = render(<><MarkdownMessage citations={citations} complete={false}>{"- The code is **4471⟦1⟧"}</MarkdownMessage><Browser /></>);
+    const before = screen.getByRole("button", { name: "Sources: note.txt, line 2" });
+    await user.hover(before);
+    expect(before).toHaveAttribute("aria-expanded", "true");
+    duringTheDraw = () => {
+      const now = screen.getByRole("button", { name: "Sources: note.txt, line 2" });
+      if (now !== before) fireEvent.pointerOver(now);
+    };
+    view.rerender(<><MarkdownMessage citations={citations} complete={false}>{"- The code is **4471⟦1⟧**"}</MarkdownMessage><Browser /></>);
+    duringTheDraw = () => {};
+    const after = screen.getByRole("button", { name: "Sources: note.txt, line 2" });
+    expect(after).not.toBe(before);
+    expect(after).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+  });
+
   it("keeps a pinned card with its chip when Markdown moves text: a chip in a footnote, and a later chip before it", async () => {
     const user = userEvent.setup();
     const citations = [chip(1, 2), chip(2, 3)];
@@ -281,8 +311,15 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     view.rerender(<MarkdownMessage citations={citations} complete={false}>{"The code changed.[^1] The battery is at 60⟦2⟧\n\n[^1]: To 4471⟦1⟧"}</MarkdownMessage>);
     expect([...view.container.querySelectorAll("button.chip")].map((each) => `${each.textContent} ${each.getAttribute("aria-expanded")}`)).toEqual(["2 false", "1 true"]);
     expect(screen.getAllByRole("tooltip")).toHaveLength(1);
-    // The same citation twice: each chip is its own place.
-    view.rerender(<MarkdownMessage citations={citations} complete={false}>{"The code changed⟦1⟧.[^1] The battery is at 60⟦2⟧\n\n[^1]: To 4471⟦1⟧"}</MarkdownMessage>);
+  });
+
+  it("keeps a pinned card on the chip that was pressed when the same citation stands more than once", async () => {
+    const user = userEvent.setup();
+    const citations = [chip(1, 2)];
+    const view = render(<MarkdownMessage citations={citations} complete={false}>{"The code changed⟦1⟧. It is 4471⟦1⟧"}</MarkdownMessage>);
+    await user.click(screen.getAllByRole("button", { name: "Sources: note.txt, line 2" })[1]!);
+    view.rerender(<MarkdownMessage citations={citations} complete={false}>{"The code changed⟦1⟧. It is 4471⟦1⟧, as the note says⟦1⟧.\n\n| Code | Seen |\n| --- | --- |\n| 4471 | ⟦1⟧ |"}</MarkdownMessage>);
+    expect([...view.container.querySelectorAll("button.chip")].map((each) => each.getAttribute("aria-expanded"))).toEqual(["false", "true", "false", "false"]);
     expect(screen.getAllByRole("tooltip")).toHaveLength(1);
   });
 
@@ -324,6 +361,62 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
       Object.assign(boxes, { "chip-card": { left: 0, width: 480 } });
       view = draw();
       expect(await cardOf(view)).toEqual({ left: "-192px", room: "359px" });
+      view.unmount();
+      // A chip in the left half of that phone: the card would pass the right edge, and is moved back inside.
+      Object.assign(boxes, { "chip-wrap": { left: 100, width: 20 } });
+      view = draw();
+      expect(await cardOf(view)).toEqual({ left: "-92px", room: "359px" });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("puts an open card in its place again: when its lines arrive, when the list or the window changes width, and when more text moves its chip", async () => {
+    const user = userEvent.setup();
+    const boxes: Record<string, { left: number; width: number }> = {};
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const { left, width } = boxes[this.className.split(" ")[0]] ?? { left: 0, width: 0 };
+      return { left, right: left + width, width, top: 0, bottom: 0, height: 0, x: left, y: 0, toJSON: () => ({}) };
+    });
+    // jsdom has no ResizeObserver: this one keeps what it was asked to watch, and the test tells it of a change.
+    const watchers: Array<{ changed: () => void; watched: Element[] }> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      watched: Element[] = [];
+      constructor(public changed: () => void) { watchers.push(this); }
+      observe(element: Element) { this.watched.push(element); }
+      disconnect() { this.watched = []; }
+    });
+    const draw = (text: string) => <div className="list" style={{ overflowY: "auto" }}><MarkdownMessage citations={[chip(1, 2)]} complete={false}>{text}</MarkdownMessage></div>;
+    const placeOf = (card: HTMLElement) => ({ left: card.style.left, room: card.style.getPropertyValue("--chip-room") });
+    try {
+      // The card opens with "Loading…": narrow, and it ends at the right edge of its chip.
+      Object.assign(boxes, { list: { left: 280, width: 1000 }, "chip-wrap": { left: 800, width: 20 }, "chip-card": { left: 0, width: 85 } });
+      const view = render(draw("The code is 4471⟦1⟧."));
+      await user.click(screen.getByRole("button", { name: "Sources: note.txt, line 2" }));
+      const card = view.container.querySelector<HTMLElement>(".chip-card")!;
+      expect(placeOf(card)).toEqual({ left: "-65px", room: "984px" });
+      const watcher = watchers.find((each) => each.watched.includes(card))!;
+      expect(watcher.watched).toEqual([card, view.container.querySelector(".list")]);
+      // The cited lines arrive and the card grows.
+      boxes["chip-card"] = { left: 0, width: 480 };
+      watcher.changed();
+      expect(placeOf(card)).toEqual({ left: "-460px", room: "984px" });
+      // The list gets narrower, and the line wraps so that the chip stands elsewhere.
+      Object.assign(boxes, { list: { left: 280, width: 620 }, "chip-wrap": { left: 700, width: 20 } });
+      watcher.changed();
+      expect(placeOf(card)).toEqual({ left: "-412px", room: "604px" });
+      // The window changes size.
+      Object.assign(boxes, { list: { left: 280, width: 1000 } });
+      fireEvent(window, new Event("resize"));
+      expect(placeOf(card)).toEqual({ left: "0px", room: "984px" });
+      // More text arrives, and the chip is drawn further right: no size changed, so only the draw itself tells.
+      boxes["chip-wrap"] = { left: 1000, width: 20 };
+      view.rerender(draw("A longer start. The code is 4471⟦1⟧."));
+      expect(placeOf(view.container.querySelector<HTMLElement>(".chip-card")!)).toEqual({ left: "-460px", room: "984px" });
+      // A closed card is watched no more.
+      await user.keyboard("{Escape}");
+      expect(view.container.querySelector(".chip-card")).toBeNull();
+      expect(watcher.watched).toEqual([]);
     } finally {
       rect.mockRestore();
     }

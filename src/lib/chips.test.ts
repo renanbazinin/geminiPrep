@@ -55,17 +55,32 @@ describe("an answer about files outside the page", () => {
       .toEqual({ content: "(app.log, line 250).", modelText: "[[app.log:L250]]." });
     expect(answerForHistory({ role: "assistant", content: "- ⟦1⟧\n- ⟦2⟧", citations: [chip(1, 250), chip(2, 500)], modelText: "- [[app.log:L250]]\n- [[app.log:L500]]" }))
       .toEqual({ content: "- (app.log, line 250)\n- (app.log, line 500)", modelText: "- [[app.log:L250]]\n- [[app.log:L500]]" });
+    // The number or the letter of a list's item is no word of the answer: a numbered list of chips goes in words too.
+    expect(answerForHistory({ role: "assistant", content: "1.⟦1⟧\n2.⟦2⟧", citations: [chip(1, 250), chip(2, 500)], modelText: "1. [[app.log:L250]]\n2. [[app.log:L500]]" }).content)
+      .toBe("1. (app.log, line 250)\n2. (app.log, line 500)");
+    expect(answerForHistory({ role: "assistant", content: "a)⟦1⟧\n b)⟦2⟧", citations: [chip(1, 250), chip(2, 500)] }).content)
+      .toBe("a) (app.log, line 250)\n b) (app.log, line 500)");
+    // A symbol is kept beside the words of its chip.
+    expect(answerForHistory({ role: "assistant", content: "✅⟦1⟧", citations: [chip(1, 250)] }).content).toBe("✅ (app.log, line 250)");
     // A text with a letter or a digit is an answer in its own words: only the tokens leave it.
     expect(answerForHistory({ role: "assistant", content: "42⟦1⟧", citations: [chip(1, 250)], modelText: "42 [[app.log:L250]]" }))
       .toEqual({ content: "42", modelText: "42 [[app.log:L250]]" });
+    expect(answerForHistory({ role: "assistant", content: "1.5⟦1⟧", citations: [chip(1, 250)] }).content).toBe("1.5");
+    expect(answerForHistory({ role: "assistant", content: "1. Restart the pool⟦1⟧\n2. Watch it⟦2⟧", citations: [chip(1, 250), chip(2, 500)] }).content)
+      .toBe("1. Restart the pool\n2. Watch it");
   });
 
-  it("keeps a finished answer whose only chip has no words in the history, as a citation", () => {
+  it("sends a chip that has no words as a citation, where it stood, and keeps what stands around it", () => {
     // The model named no file where two were in the chat: the chip is known, and the library has no name for its source.
     const nameless: AnswerChip = { anchor: { ...chip(1, 300).anchor, status: "ambiguous" }, sources: [{ ...chip(1, 300).sources[0], name: "", locators: [{ kind: "document" }] }] };
     expect(textToCopy("⟦1⟧", [nameless], "en")).toBe("");
     expect(answerForHistory({ role: "assistant", content: "⟦1⟧", citations: [nameless], modelText: "[[L300]]" })).toEqual({ content: "(a citation)", modelText: "[[L300]]" });
-    expect(answerForHistory({ role: "assistant", content: "⟦1⟧.", citations: [nameless], modelText: "[[L300]]." })).toEqual({ content: "(a citation)", modelText: "[[L300]]." });
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧.", citations: [nameless], modelText: "[[L300]]." })).toEqual({ content: "(a citation).", modelText: "[[L300]]." });
+    // A symbol was the answer: it stays. And a chip with words beside one without keeps its own.
+    expect(answerForHistory({ role: "assistant", content: "✅⟦1⟧", citations: [nameless], modelText: "✅ [[L300]]" })).toEqual({ content: "✅ (a citation)", modelText: "✅ [[L300]]" });
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧,⟦2⟧.", citations: [nameless, chip(2, 600)] }).content).toBe("(a citation), (app.log, line 600).");
+    // The page's Copy button gives such a chip no words, as before.
+    expect(textToCopy("✅⟦1⟧", [nameless], "en")).toBe("✅");
   });
 
   it("puts a space before a token that follows a bare address, and nowhere else", () => {

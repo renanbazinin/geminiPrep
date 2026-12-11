@@ -1,7 +1,7 @@
 // The chips of an answer about files: a numbered chip where each citation stood, a card with the
 // file, the place and the cited lines, and the list of sources under the answer. The work between
 // the library's result and these elements is `llm-large-files/client`'s (0.99.19).
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { fetchSourceLines, sourceCard, sourcesList, tokenPieces, type CitedSource, type SourceLines } from "llm-large-files/client";
 import type { AnswerChip, PageSource } from "../../shared/contracts";
 import type { ChipLanguage } from "../lib/chips";
@@ -19,9 +19,11 @@ type HastNode = { type: string; value?: string; tagName?: string; properties?: R
 /**
  * A rehype plugin: each ⟦n⟧ of the rendered text becomes a <cite-chip label="n" place="n.i">
  * element. `place` names the chip among the chips of the answer: its label, and which of the
- * tokens with that label it is. It stays the chip's own when more text arrives, also where
- * Markdown moves text (a footnote goes to the end of the answer). The plugin runs after the
- * sanitizer, which would remove the element.
+ * tokens with that label it is, in the order they are drawn. The library gives each chip a label
+ * of its own, so the place stays the chip's own when more text arrives, also where Markdown moves
+ * text (a footnote goes to the end of the answer). Only a label that stands twice, once of them
+ * in a footnote, can change places. The plugin runs after the sanitizer, which would remove the
+ * element.
  *
  * Code is left as it is: the library writes no token there, so one that stands in code is the
  * code's own text. A chip never stands inside a link, where it could not be pressed by itself:
@@ -114,24 +116,34 @@ export function ChipsOfAnswer({ citations, language, complete, children }: { cit
 const EDGE = 8;
 
 /**
- * The box that cuts what leaves it: the nearest element around the chip that scrolls or hides
- * its overflow (the list of messages, which starts after the sidebar), or else the window.
+ * The element that cuts what leaves it: the nearest one around the chip that scrolls or hides its
+ * overflow (the list of messages, which starts after the sidebar). With none, the window does.
  */
-function boxAround(chip: Element): { left: number; right: number } {
+function cutterOf(chip: Element): Element | null {
   for (let around = chip.parentElement; around; around = around.parentElement) {
     const style = getComputedStyle(around);
-    if (/auto|scroll|hidden|clip/.test(`${style.overflowX} ${style.overflowY}`)) {
-      const box = around.getBoundingClientRect();
-      const left = box.left + around.clientLeft;
-      return { left, right: left + (around.clientWidth || box.width) };
-    }
+    if (/auto|scroll|hidden|clip/.test(`${style.overflowX} ${style.overflowY}`)) return around;
   }
-  return { left: 0, right: window.innerWidth };
+  return null;
 }
 
-/** Where a card stands: `left` from its chip's own left edge, and `room`, the most it may be wide. */
-type Spot = { left: number; room?: number };
-const UNDER_THE_CHIP: Spot = { left: 0 };
+/**
+ * Puts a card under its chip: toward the side with more room, and moved and narrowed as far as it
+ * must be to stay whole inside the box that would cut it. `left` is counted from the chip's own
+ * left edge, and `--chip-room` is the most the card may be wide. Both are written to the element
+ * itself, not kept as state: what is written here is in the frame the browser paints next.
+ */
+function putCard(chip: Element, card: HTMLElement): void {
+  const cutter = cutterOf(chip);
+  const left = cutter ? cutter.getBoundingClientRect().left + cutter.clientLeft : 0;
+  const right = left + (cutter ? cutter.clientWidth || cutter.getBoundingClientRect().width : window.innerWidth);
+  const room = Math.max(Math.round(right - left) - 2 * EDGE, 0);
+  card.style.setProperty("--chip-room", `${room}px`);
+  const at = chip.getBoundingClientRect();
+  const width = Math.min(card.getBoundingClientRect().width, room);
+  const start = (at.left + at.right) / 2 > (left + right) / 2 ? at.right - width : at.left;
+  card.style.left = `${Math.round(Math.max(left + EDGE, Math.min(start, right - EDGE - width)) - at.left)}px`;
+}
 
 /**
  * What the Markdown renderer draws for a <cite-chip> element: the chip's number, and a card with
@@ -150,36 +162,37 @@ export function TokenChip({ label, place = "" }: { label?: number | string; plac
   const citation = byLabel.get(Number(label));
   const wrap = useRef<HTMLSpanElement>(null);
   const card = useRef<HTMLSpanElement>(null);
-  const [spot, setSpot] = useState(UNDER_THE_CHIP);
   // One card at a time: the one a mouse is over, else the pinned one.
   const open = citation !== undefined && (shown.hovered ?? shown.pinned) === place;
   const held = shown.hovered === place || shown.pinned === place;
-  // The card stands under its chip, toward the side with more room, and is moved and narrowed as
-  // far as it must be to stay whole inside the box that would cut it. It is put again when it
-  // changes size: the cited lines come after the card has opened.
+  // An open card is put in its place after every draw (more text may have moved its chip), and
+  // when it changes size (the cited lines come after it has opened), when the box that would cut
+  // it does, and when the window does.
+  useLayoutEffect(() => {
+    if (open && wrap.current && card.current) putCard(wrap.current, card.current);
+  });
   useLayoutEffect(() => {
     const chip = wrap.current;
     const shownCard = card.current;
     if (!open || !chip || !shownCard) return;
-    const put = () => {
-      const box = boxAround(chip);
-      const at = chip.getBoundingClientRect();
-      const room = Math.max(Math.round(box.right - box.left) - 2 * EDGE, 0);
-      const width = Math.min(shownCard.getBoundingClientRect().width, room);
-      const start = (at.left + at.right) / 2 > (box.left + box.right) / 2 ? at.right - width : at.left;
-      const left = Math.round(Math.max(box.left + EDGE, Math.min(start, box.right - EDGE - width)) - at.left);
-      setSpot((was) => (was.left === left && was.room === room ? was : { left, room }));
+    const put = () => putCard(chip, shownCard);
+    window.addEventListener("resize", put);
+    const resized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(put);
+    resized?.observe(shownCard);
+    const cutter = cutterOf(chip);
+    if (cutter) resized?.observe(cutter);
+    return () => {
+      window.removeEventListener("resize", put);
+      resized?.disconnect();
     };
-    put();
-    if (typeof ResizeObserver === "undefined") return;
-    const resized = new ResizeObserver(put);
-    resized.observe(shownCard);
-    return () => resized.disconnect();
   }, [open]);
   // A press anywhere else, and Escape, close the card. Nothing else does in every browser: some
   // give a clicked button no focus that it could lose. And a mouse that is over anything else has
   // left: a chip that Markdown drew anew under the mouse is never told so by its own element.
-  useEffect(() => {
+  // The listeners are put on and taken off in the draw itself (a layout effect, not a later one):
+  // when Markdown draws the chip anew, the listener of the element it was must be gone before the
+  // browser says what is under the mouse now, or it would take the new chip for "anything else".
+  useLayoutEffect(() => {
     if (!held) return;
     const outside = (event: Event) => !(event.target instanceof Node && wrap.current?.contains(event.target));
     const release = () => setShown((was) => (was.hovered !== place && was.pinned !== place ? was : {
@@ -221,7 +234,7 @@ export function TokenChip({ label, place = "" }: { label?: number | string; plac
         <bdi>{Number(label)}</bdi>
       </button>
       {open && citation ? (
-        <span ref={card} className="chip-card" role="tooltip" style={{ left: spot.left, ...(spot.room === undefined ? {} : { "--chip-room": `${spot.room}px` }) } as CSSProperties}>
+        <span ref={card} className="chip-card" role="tooltip">
           {citation.sources.map((source) => <SourceView key={source.key} source={source} language={language} />)}
         </span>
       ) : null}

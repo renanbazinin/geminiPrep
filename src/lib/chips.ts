@@ -17,7 +17,10 @@ export function chipLanguage(text: string): ChipLanguage {
 const TOKEN = /\u27e6\d+\u27e7/g;
 /** Where Markdown starts a link by itself, with no brackets around the address. */
 const BARE_ADDRESS = /https?:\/\/|www\./i;
-const said = (text: string) => /[\p{L}\p{N}]/u.test(text);
+/** The number or the letter that opens an item of a list: "1." or "a)" at the start of a line. */
+const ITEM_MARK = /^[ \t]*(?:\p{N}+|\p{L})[.)]/gmu;
+/** Whether a text says something by itself: it has a letter or a digit that is not the mark of a list's item. */
+const said = (text: string) => /[\p{L}\p{N}]/u.test(text.replace(ITEM_MARK, ""));
 
 /**
  * The text for Markdown to read: a token that follows an address gets a space before it.
@@ -28,6 +31,11 @@ const said = (text: string) => /[\p{L}\p{N}]/u.test(text);
  * token inside it, and an address in bold would lose its bold. With the space Markdown reads the
  * address as it does with no citation there. Only a token that touches such a run of characters
  * gets one: everywhere else the text is given as it is.
+ *
+ * The text is not read as Markdown here, so the space also comes in two places where it helps
+ * nothing. Code that holds a token's characters after an address is shown with one more space.
+ * And a mark that the model wrote inside a link's own parentheses, "[text](https://… ⟦1⟧)", ends
+ * the link there: the text is shown as it was written, with the address as a link and the chip.
  */
 export function awayFromAddresses(text: string): string {
   let apart = "";
@@ -50,9 +58,10 @@ export function withoutTokens(text: string): string {
 /**
  * The text for the clipboard: each chip as its sources in words, "(app.log, line 250)", and a
  * token whose chip is not known as nothing. The words follow the text after one space, unless
- * they open the text or a line.
+ * they open the text or a line. A chip that is known and has no words (the model named no file)
+ * is `wordless`: nothing, unless the caller gives words for it.
  */
-export function textToCopy(text: string, citations: readonly AnswerChip[], language: ChipLanguage): string {
+export function textToCopy(text: string, citations: readonly AnswerChip[], language: ChipLanguage, wordless = ""): string {
   let copied = "";
   for (const piece of tokenPieces(text, citations as Chips)) {
     if ("text" in piece) {
@@ -60,7 +69,8 @@ export function textToCopy(text: string, citations: readonly AnswerChip[], langu
       continue;
     }
     const names = (piece.citation?.sources ?? []).map((source) => sourceCard(source, language).label).filter(Boolean);
-    if (names.length) copied += `${copied === "" || /\s$/.test(copied) ? "" : " "}(${names.join("; ")})`;
+    const words = names.length ? `(${names.join("; ")})` : piece.citation ? wordless : "";
+    if (words) copied += `${copied === "" || /\s$/.test(copied) ? "" : " "}${words}`;
   }
   return copied;
 }
@@ -72,17 +82,17 @@ export function textToCopy(text: string, citations: readonly AnswerChip[], langu
  * wrote it, goes beside it for the tool loop, which does. An answer that was stopped has no
  * `modelText`: it goes as its text without tokens.
  *
- * An answer that was only chips, with nothing around them but punctuation ("⟦1⟧." or a list of
- * chips), would be left with no words: an empty text, which no request may carry, or a lone full
- * stop. It goes as its sources in words, "(app.log, line 250).", and a chip that has no words (the
- * model named no file) as "(a citation)". The words are English whatever the answer's language:
- * they are for the model. With no chip known (the answer was stopped before the first one came)
- * the text goes as it is, and when that is empty the caller leaves the message out.
+ * An answer with no words of its own (only chips, with punctuation, a symbol or the numbers of a
+ * list around them: "⟦1⟧." or "1.⟦1⟧") would be left empty, which no request may carry, or as a
+ * lone full stop. It goes with each chip as its sources in words, "(app.log, line 250).", and a
+ * chip that has no words (the model named no file) as "(a citation)"; the rest of the text stays
+ * as it is. The words are English whatever the answer's language: they are for the model. With no
+ * chip known (the answer was stopped before the first one came) the text goes as it is, and when
+ * that is empty the caller leaves the message out.
  */
 export function answerForHistory(message: Pick<ChatMessage, "role" | "content" | "citations" | "modelText">): { content: string; modelText?: string } {
   if (message.role !== "assistant" || message.citations === undefined) return { content: message.content };
   const text = withoutTokens(message.content);
-  const inWords = said(text) ? text : textToCopy(message.content, message.citations, "en").trim();
-  const content = said(inWords) || message.citations.length === 0 ? inWords : "(a citation)";
-  return { content, ...(content.trim() && message.modelText ? { modelText: message.modelText } : {}) };
+  const content = said(text) ? text : textToCopy(message.content, message.citations, "en", "(a citation)").trim();
+  return { content, ...(content && message.modelText ? { modelText: message.modelText } : {}) };
 }
