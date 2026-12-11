@@ -1019,6 +1019,29 @@ describe("chips of an answer about files (npm engine)", () => {
     expect(response.text).not.toContain("⟦");
   });
 
+  it("sends the notice that words before a tool call were a remark only to a page that draws chips", async () => {
+    // A page from before that notice shows every notice as a note over the answer, and this one has nothing to say to the user.
+    const { largeFiles, meta } = await largeLog();
+    const remarking = () => {
+      const answering = gemini([], meta.id, WRITTEN);
+      return vi.fn(async (url, init) => {
+        const body = JSON.parse(init.body);
+        const searched = body.contents.some((content) => content.parts.some((part) => part.functionResponse));
+        if (searched || !body.tools) return answering(url, init);
+        const parts = [{ text: "I will look." }, { functionCall: { name: "search_document", args: { document_id: meta.id, query: "deadlock", mode: "exact" } }, thoughtSignature: "sig-1" }];
+        return sse([{ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] }]);
+      });
+    };
+    const notices = async (extra) => {
+      const response = await request(createApp({ fetchImpl: remarking(), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, extra));
+      expect(response.status).toBe(200);
+      return events(response.text).filter((event) => event.event === "largeFiles" && event.data.type === "notice").map((event) => event.data.code);
+    };
+    // Every other notice goes to both: here, that the file is searched because it does not fit.
+    expect(await notices({ citationChips: true })).toEqual(["searching_instead", "remark"]);
+    expect(await notices({})).toEqual(["searching_instead"]);
+  });
+
   it("goes on after an answer that was only citation marks, which the page shows as chips alone", async () => {
     const { largeFiles, meta } = await largeLog();
     const first = await request(createApp({ fetchImpl: gemini([], meta.id, "[[app.log:L250]]"), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, { citationChips: true }));

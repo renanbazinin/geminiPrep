@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AnswerChip } from "../../shared/contracts";
-import { answerForHistory, chipLanguage, textToCopy, withoutTokens } from "./chips";
+import { answerForHistory, awayFromAddresses, chipLanguage, textToCopy, withoutTokens } from "./chips";
 
 const chip = (label: number, line: number): AnswerChip => ({
   anchor: { at: 0, requestId: "req_1", sources: [`doc_1:${line}-${line}`], status: "resolved", label, kind: "removed" },
@@ -48,6 +48,36 @@ describe("an answer about files outside the page", () => {
       .toEqual({ content: "(app.log, line 250) (app.log, line 500)", modelText: "[[app.log:L250]] [[app.log:L500]]\n" });
     // Stopped before the chip of its only token came: nothing to send, and the caller leaves the message out.
     expect(answerForHistory({ role: "assistant", content: "⟦1⟧", citations: [] })).toEqual({ content: "" });
+  });
+
+  it("sends chips with only punctuation around them in words too, never as a lone full stop or dashes", () => {
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧.", citations: [chip(1, 250)], modelText: "[[app.log:L250]]." }))
+      .toEqual({ content: "(app.log, line 250).", modelText: "[[app.log:L250]]." });
+    expect(answerForHistory({ role: "assistant", content: "- ⟦1⟧\n- ⟦2⟧", citations: [chip(1, 250), chip(2, 500)], modelText: "- [[app.log:L250]]\n- [[app.log:L500]]" }))
+      .toEqual({ content: "- (app.log, line 250)\n- (app.log, line 500)", modelText: "- [[app.log:L250]]\n- [[app.log:L500]]" });
+    // A text with a letter or a digit is an answer in its own words: only the tokens leave it.
+    expect(answerForHistory({ role: "assistant", content: "42⟦1⟧", citations: [chip(1, 250)], modelText: "42 [[app.log:L250]]" }))
+      .toEqual({ content: "42", modelText: "42 [[app.log:L250]]" });
+  });
+
+  it("keeps a finished answer whose only chip has no words in the history, as a citation", () => {
+    // The model named no file where two were in the chat: the chip is known, and the library has no name for its source.
+    const nameless: AnswerChip = { anchor: { ...chip(1, 300).anchor, status: "ambiguous" }, sources: [{ ...chip(1, 300).sources[0], name: "", locators: [{ kind: "document" }] }] };
+    expect(textToCopy("⟦1⟧", [nameless], "en")).toBe("");
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧", citations: [nameless], modelText: "[[L300]]" })).toEqual({ content: "(a citation)", modelText: "[[L300]]" });
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧.", citations: [nameless], modelText: "[[L300]]." })).toEqual({ content: "(a citation)", modelText: "[[L300]]." });
+  });
+
+  it("puts a space before a token that follows a bare address, and nowhere else", () => {
+    // Markdown would take the punctuation, the closing of the bold and the token into the address.
+    expect(awayFromAddresses("It posts to https://api.example.com/v1/pay⟦1⟧.")).toBe("It posts to https://api.example.com/v1/pay ⟦1⟧.");
+    expect(awayFromAddresses("POST https://api.example.com/v1/pay.⟦1⟧ Next.")).toBe("POST https://api.example.com/v1/pay. ⟦1⟧ Next.");
+    expect(awayFromAddresses("(see www.example.com/runbook)⟦1⟧⟦2⟧.")).toBe("(see www.example.com/runbook) ⟦1⟧⟦2⟧.");
+    expect(awayFromAddresses("**HTTPS://api.example.com/v1/pay**⟦1⟧,⟦2⟧")).toBe("**HTTPS://api.example.com/v1/pay** ⟦1⟧,⟦2⟧");
+    // Every other text is given as it is: after a space, after words, in a link's own text.
+    for (const text of [SHOWN, "See https://example.com/a ⟦1⟧ and [the guide⟦2⟧](https://example.com/guide).", "The code is **4471**⟦1⟧\n⟦2⟧ next", "No chips at https://example.com/a."]) {
+      expect(awayFromAddresses(text)).toBe(text);
+    }
   });
 
   it("leaves every other message as it is, such characters included", () => {

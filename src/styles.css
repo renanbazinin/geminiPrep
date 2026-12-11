@@ -689,9 +689,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .chip:hover, .chip[aria-expanded="true"] { border-color: var(--accent); color: var(--text); }
 .chip-static { cursor: default; vertical-align: baseline; display: inline-block; text-align: center; }
 .chip-wrap { position: relative; display: inline-block; }
-.chip-card-left { left: 0; }
-.chip-card-right { right: 0; }
-.chip-card { position: absolute; top: 1.7em; z-index: 20; display: grid; gap: 10px; width: max-content; max-width: min(30rem, 80vw); padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); font-size: 0.86rem; font-weight: 400; line-height: 1.45; text-align: start; }
+/* `left` and `--chip-room` are set by the chip, from the room around it (CitationChips.tsx). */
+.chip-card { position: absolute; top: 1.7em; left: 0; z-index: 20; display: grid; gap: 10px; width: max-content; max-width: min(30rem, var(--chip-room, 80vw)); padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); box-shadow: 0 10px 30px rgb(0 0 0 / 45%); font-size: 0.86rem; font-weight: 400; line-height: 1.45; text-align: start; }
 .chip-source, .chip-place, .chip-note, .chip-lines, .chip-line { display: block; }
 .chip-place { color: var(--accent-strong); font-size: 0.8rem; }
 .chip-note { color: #d6b36a; font-size: 0.8rem; }

@@ -13,6 +13,35 @@ export function chipLanguage(text: string): ChipLanguage {
   return /[\u0590-\u05ff]/.test(text) ? "he" : "en";
 }
 
+/** A token, as the library writes it: ⟦1⟧. */
+const TOKEN = /\u27e6\d+\u27e7/g;
+/** Where Markdown starts a link by itself, with no brackets around the address. */
+const BARE_ADDRESS = /https?:\/\/|www\./i;
+const said = (text: string) => /[\p{L}\p{N}]/u.test(text);
+
+/**
+ * The text for Markdown to read: a token that follows an address gets a space before it.
+ *
+ * Markdown takes every character up to the next space into a bare address, and decides only at
+ * that space which closing punctuation is not part of it. The library puts a token right after
+ * the text it belongs to, so "https://example.com/pay.⟦1⟧ Next" would be a link to "pay." and a
+ * token inside it, and an address in bold would lose its bold. With the space Markdown reads the
+ * address as it does with no citation there. Only a token that touches such a run of characters
+ * gets one: everywhere else the text is given as it is.
+ */
+export function awayFromAddresses(text: string): string {
+  let apart = "";
+  let from = 0;
+  for (const found of text.matchAll(TOKEN)) {
+    const before = text.slice(from, found.index);
+    let run = before.length;
+    while (run > 0 && !/\s/.test(before[run - 1]!)) run -= 1;
+    apart += before + (BARE_ADDRESS.test(before.slice(run)) ? " " : "") + found[0];
+    from = found.index + found[0].length;
+  }
+  return apart + text.slice(from);
+}
+
 /** The text without its tokens: nothing stands where a chip stood. */
 export function withoutTokens(text: string): string {
   return tokenPieces(text).map((piece) => ("text" in piece ? piece.text : "")).join("");
@@ -43,13 +72,17 @@ export function textToCopy(text: string, citations: readonly AnswerChip[], langu
  * wrote it, goes beside it for the tool loop, which does. An answer that was stopped has no
  * `modelText`: it goes as its text without tokens.
  *
- * An answer that was only chips would be left with no text, which no request may carry: it goes
- * as its sources in words, "(app.log, line 250)". With no chip known either (it was stopped before
- * the first one came), its `content` is empty, and the caller leaves the message out.
+ * An answer that was only chips, with nothing around them but punctuation ("⟦1⟧." or a list of
+ * chips), would be left with no words: an empty text, which no request may carry, or a lone full
+ * stop. It goes as its sources in words, "(app.log, line 250).", and a chip that has no words (the
+ * model named no file) as "(a citation)". The words are English whatever the answer's language:
+ * they are for the model. With no chip known (the answer was stopped before the first one came)
+ * the text goes as it is, and when that is empty the caller leaves the message out.
  */
 export function answerForHistory(message: Pick<ChatMessage, "role" | "content" | "citations" | "modelText">): { content: string; modelText?: string } {
   if (message.role !== "assistant" || message.citations === undefined) return { content: message.content };
   const text = withoutTokens(message.content);
-  const content = text.trim() ? text : textToCopy(message.content, message.citations, "en").trim();
-  return { content, ...(content && message.modelText ? { modelText: message.modelText } : {}) };
+  const inWords = said(text) ? text : textToCopy(message.content, message.citations, "en").trim();
+  const content = said(inWords) || message.citations.length === 0 ? inWords : "(a citation)";
+  return { content, ...(content.trim() && message.modelText ? { modelText: message.modelText } : {}) };
 }

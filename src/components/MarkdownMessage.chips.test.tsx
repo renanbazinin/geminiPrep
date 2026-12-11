@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import mermaid from "mermaid";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnswerChip } from "../../shared/contracts";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -70,6 +71,23 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     expect(container.textContent).not.toContain("⟦");
   });
 
+  it("ends an address where Markdown ends it with no citation there: before a full stop, a parenthesis, the closing of bold", () => {
+    // The library puts the token right after the text it belongs to, punctuation included.
+    const { container } = render(<MarkdownMessage citations={[chip(1, 2), chip(2, 3)]}>{"The call is POST https://api.example.com/v1/pay.⟦1⟧ Next (see https://api.example.com/v1/pay)⟦1⟧, or \"https://api.example.com/v1/pay\"⟦2⟧; the endpoint is **https://api.example.com/v1/pay**⟦2⟧."}</MarkdownMessage>);
+    const links = [...container.querySelectorAll("a")];
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(Array(4).fill("https://api.example.com/v1/pay"));
+    expect(links.map((link) => link.textContent)).toEqual(Array(4).fill("https://api.example.com/v1/pay"));
+    expect(container.querySelector("strong")?.textContent).toBe("https://api.example.com/v1/pay");
+    expect(container.querySelector("p")?.textContent).toBe("The call is POST https://api.example.com/v1/pay. 1 Next (see https://api.example.com/v1/pay) 1, or \"https://api.example.com/v1/pay\" 2; the endpoint is https://api.example.com/v1/pay 2.");
+    expect([...container.querySelectorAll("button.chip")].every((each) => each.closest("a") === null)).toBe(true);
+  });
+
+  it("leaves an address as it was written, also one that holds the characters of a token", () => {
+    const { container } = render(<MarkdownMessage citations={[chip(1, 2)]}>{"See [the log](https://example.com/a%E2%9F%A61%E2%9F%A7b)⟦1⟧."}</MarkdownMessage>);
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://example.com/a%E2%9F%A61%E2%9F%A7b");
+    expect(container.querySelectorAll("button.chip")).toHaveLength(1);
+  });
+
   it("leaves such characters as text in a message that is no answer about files, and in code", () => {
     const plain = render(<MarkdownMessage>{"In this paper ⟦7⟧ is the meaning of term 7."}</MarkdownMessage>);
     expect(plain.container.querySelector(".chip")).toBeNull();
@@ -114,6 +132,15 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     await user.click(button);
     await user.keyboard("{Escape}");
     expect(button).toHaveAttribute("aria-expanded", "false");
+    // A card that only the mouse holds open: Escape closes it, and so does a press elsewhere with the mouse still there.
+    await user.hover(button);
+    await user.keyboard("{Escape}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    await user.unhover(button);
+    await user.hover(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    fireEvent.pointerDown(screen.getByText("elsewhere"));
+    expect(button).toHaveAttribute("aria-expanded", "false");
   });
 
   it("closes a pinned card at a press anywhere else, at Escape and when the keyboard leaves, and not at a press on the card", async () => {
@@ -149,13 +176,16 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     expect(button).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("opens and closes a card by taps: a finger opens none by passing, and a second tap or a tap elsewhere closes", async () => {
+  it("opens and closes a card by taps: a finger that is down opens none, and a second tap or a tap elsewhere closes", async () => {
     const user = userEvent.setup();
     render(<><MarkdownMessage citations={[chip(1, 2), chip(2, 3)]}>{"The code is 4471⟦1⟧, the battery 60⟦2⟧."}</MarkdownMessage><p>elsewhere</p></>);
     const [one, two] = [screen.getByRole("button", { name: "Sources: note.txt, line 2" }), screen.getByRole("button", { name: "Sources: note.txt, line 3" })];
     const tap = (target: Element) => user.pointer({ keys: "[TouchA]", target });
     const open = () => [one, two].map((each) => each.getAttribute("aria-expanded")).join(" ");
-    await tap(one);
+    // The finger is down on a chip (a scroll may start there): no card yet. It lifts: the tap's click pins the card.
+    await user.pointer({ keys: "[TouchA>]", target: one });
+    expect(open()).toBe("false false");
+    await user.pointer({ keys: "[/TouchA]" });
     expect(open()).toBe("true false");
     await tap(one);
     expect(open()).toBe("false false");
@@ -220,6 +250,95 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     view.rerender(<MarkdownMessage citations={citations}>{"```\nls -la\n```\n\n- The code is **4471⟦1⟧**"}</MarkdownMessage>);
     expect(screen.getByText("Copied")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sources: note.txt, line 2" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("closes a card that only the mouse opened once the mouse is over something else, also when its chip was drawn anew", async () => {
+    const user = userEvent.setup();
+    const citations = [chip(1, 2)];
+    const view = render(<><MarkdownMessage citations={citations} complete={false}>{"- The code is **4471⟦1⟧"}</MarkdownMessage><p>elsewhere</p></>);
+    const before = screen.getByRole("button", { name: "Sources: note.txt, line 2" });
+    await user.hover(before);
+    expect(before).toHaveAttribute("aria-expanded", "true");
+    // The bold closes: the chip is a new element, which no pointer ever entered or will leave.
+    view.rerender(<><MarkdownMessage citations={citations} complete={false}>{"- The code is **4471⟦1⟧**"}</MarkdownMessage><p>elsewhere</p></>);
+    const after = screen.getByRole("button", { name: "Sources: note.txt, line 2" });
+    expect(after).not.toBe(before);
+    expect(after).toHaveAttribute("aria-expanded", "true");
+    // The mouse over the card keeps it; over anything else, it has left.
+    fireEvent.pointerOver(screen.getByRole("tooltip"));
+    expect(after).toHaveAttribute("aria-expanded", "true");
+    fireEvent.pointerOver(screen.getByText("elsewhere"));
+    expect(after).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("keeps a pinned card with its chip when Markdown moves text: a chip in a footnote, and a later chip before it", async () => {
+    const user = userEvent.setup();
+    const citations = [chip(1, 2), chip(2, 3)];
+    const view = render(<MarkdownMessage citations={citations} complete={false}>{"The code changed.[^1]\n\n[^1]: To 4471⟦1⟧"}</MarkdownMessage>);
+    await user.click(screen.getByRole("button", { name: "Sources: note.txt, line 2" }));
+    // Markdown puts every footnote at the end, so the chip that arrives now stands before the pinned one.
+    view.rerender(<MarkdownMessage citations={citations} complete={false}>{"The code changed.[^1] The battery is at 60⟦2⟧\n\n[^1]: To 4471⟦1⟧"}</MarkdownMessage>);
+    expect([...view.container.querySelectorAll("button.chip")].map((each) => `${each.textContent} ${each.getAttribute("aria-expanded")}`)).toEqual(["2 false", "1 true"]);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    // The same citation twice: each chip is its own place.
+    view.rerender(<MarkdownMessage citations={citations} complete={false}>{"The code changed⟦1⟧.[^1] The battery is at 60⟦2⟧\n\n[^1]: To 4471⟦1⟧"}</MarkdownMessage>);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+  });
+
+  it("keeps a card whole inside the box that would cut it: next to a sidebar, and on a narrow screen", async () => {
+    const user = userEvent.setup();
+    // jsdom lays nothing out: each element is given the box it would have, by its class.
+    const boxes: Record<string, { left: number; width: number }> = {};
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const { left, width } = boxes[this.className.split(" ")[0]] ?? { left: 0, width: 0 };
+      return { left, right: left + width, width, top: 0, bottom: 0, height: 0, x: left, y: 0, toJSON: () => ({}) };
+    });
+    const draw = () => render(<div className="list" style={{ overflowY: "auto" }}><MarkdownMessage citations={[chip(1, 2)]}>{"The code is 4471⟦1⟧."}</MarkdownMessage></div>);
+    const cardOf = async (view: ReturnType<typeof draw>) => {
+      await user.click(screen.getByRole("button", { name: "Sources: note.txt, line 2" }));
+      const card = view.container.querySelector<HTMLElement>(".chip-card")!;
+      return { left: card.style.left, room: card.style.getPropertyValue("--chip-room") };
+    };
+    try {
+      // A laptop: the list of messages starts after a 280 px sidebar. A chip right of the list's middle opens its card
+      // leftwards, and the card stops at the list's edge, not under the sidebar.
+      Object.assign(boxes, { list: { left: 280, width: 1000 }, "chip-wrap": { left: 800, width: 20 }, "chip-card": { left: 0, width: 480 } });
+      let view = draw();
+      expect(await cardOf(view)).toEqual({ left: "-460px", room: "984px" });
+      view.unmount();
+      Object.assign(boxes, { "chip-wrap": { left: 700, width: 20 }, list: { left: 280, width: 620 } });
+      view = draw();
+      expect(await cardOf(view)).toEqual({ left: "-412px", room: "604px" });
+      view.unmount();
+      // A chip in the left half: the card starts at the chip.
+      Object.assign(boxes, { "chip-wrap": { left: 300, width: 20 } });
+      view = draw();
+      expect(await cardOf(view)).toEqual({ left: "0px", room: "604px" });
+      view.unmount();
+      // A phone: the card is as wide as the room, and stands inside the screen wherever its chip is.
+      Object.assign(boxes, { list: { left: 0, width: 375 }, "chip-wrap": { left: 200, width: 20 }, "chip-card": { left: 0, width: 300 } });
+      view = draw();
+      expect(await cardOf(view)).toEqual({ left: "-192px", room: "359px" });
+      view.unmount();
+      Object.assign(boxes, { "chip-card": { left: 0, width: 480 } });
+      view = draw();
+      expect(await cardOf(view)).toEqual({ left: "-192px", room: "359px" });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("draws a Mermaid diagram only once the answer has ended: until then its source is a code block", async () => {
+    vi.mocked(mermaid.render).mockClear().mockResolvedValue({ svg: "<svg data-drawn=\"yes\"></svg>", diagramType: "flowchart" });
+    const diagram = "```mermaid\ngraph TD; A-->B;\n```";
+    const view = render(<MarkdownMessage complete={false}>{diagram}</MarkdownMessage>);
+    expect(view.container.querySelector("pre")?.textContent).toContain("graph TD; A-->B;");
+    expect(mermaid.render).not.toHaveBeenCalled();
+    view.rerender(<MarkdownMessage>{diagram}</MarkdownMessage>);
+    await waitFor(() => expect(view.container.querySelector("[data-drawn]")).not.toBeNull());
+    expect(mermaid.render).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector("pre")).toBeNull();
   });
 
   it("lists a place without words by its chip alone, and only a citation of the file itself as the whole file", async () => {

@@ -1,7 +1,7 @@
 // The chips of an answer about files: a numbered chip where each citation stood, a card with the
 // file, the place and the cited lines, and the list of sources under the answer. The work between
 // the library's result and these elements is `llm-large-files/client`'s (0.99.19).
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { fetchSourceLines, sourceCard, sourcesList, tokenPieces, type CitedSource, type SourceLines } from "llm-large-files/client";
 import type { AnswerChip, PageSource } from "../../shared/contracts";
 import type { ChipLanguage } from "../lib/chips";
@@ -16,37 +16,36 @@ const WORDS = {
 
 type HastNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastNode[] };
 
-/** A token inside an address: as Markdown wrote it there (percent-encoded), or as it stood. */
-const TOKEN_IN_ADDRESS = /%E2%9F%A6\d+%E2%9F%A7|\u27e6\d+\u27e7/gi;
-
 /**
- * A rehype plugin: each ⟦n⟧ of the rendered text becomes a <cite-chip label="n" order="i">
- * element, where `order` is its place among the chips of the answer. It runs after the sanitizer,
- * which would remove the element.
+ * A rehype plugin: each ⟦n⟧ of the rendered text becomes a <cite-chip label="n" place="n.i">
+ * element. `place` names the chip among the chips of the answer: its label, and which of the
+ * tokens with that label it is. It stays the chip's own when more text arrives, also where
+ * Markdown moves text (a footnote goes to the end of the answer). The plugin runs after the
+ * sanitizer, which would remove the element.
  *
  * Code is left as it is: the library writes no token there, so one that stands in code is the
- * code's own text. A chip never stands inside a link: Markdown takes a token that follows an
- * address ("https://example.com/pay⟦1⟧") into the link, so the token is cut out of the address,
- * and its chip is put after the link.
+ * code's own text. A chip never stands inside a link, where it could not be pressed by itself:
+ * the chip of a token in a link's text is put after the link. (A token after a bare address is
+ * kept out of the link before Markdown reads the text: `awayFromAddresses`.)
  */
 export function chipElements() {
   return (tree: HastNode) => {
-    let order = 0;
+    const met = new Map<number, number>();
     const visit = (node: HastNode, afterLink?: HastNode[]): void => {
       if (!Array.isArray(node.children) || node.tagName === "code" || node.tagName === "pre") return;
       node.children = node.children.flatMap((child): HastNode[] => {
         if (child.type === "element" && child.tagName === "a") {
           const chips: HastNode[] = [];
           visit(child, chips);
-          const address = child.properties?.href;
-          if (typeof address === "string") child.properties = { ...child.properties, href: address.replace(TOKEN_IN_ADDRESS, "") };
           return [child, ...chips];
         }
         if (child.type === "element") visit(child, afterLink);
         if (child.type !== "text") return [child];
         return tokenPieces(child.value ?? "").flatMap((piece): HastNode[] => {
           if ("text" in piece) return [{ type: "text", value: piece.text }];
-          const chip: HastNode = { type: "element", tagName: "cite-chip", properties: { label: piece.label, order: order++ }, children: [] };
+          const nth = met.get(piece.label) ?? 0;
+          met.set(piece.label, nth + 1);
+          const chip: HastNode = { type: "element", tagName: "cite-chip", properties: { label: piece.label, place: `${piece.label}.${nth}` }, children: [] };
           if (!afterLink) return [chip];
           afterLink.push(chip);
           return [];
@@ -87,8 +86,8 @@ function SourceView({ source, language }: { source: PageSource; language: ChipLa
   );
 }
 
-/** Which chip of an answer shows its card, by the chip's place among the chips of the answer. */
-type ShownChip = { hovered: number | null; pinned: number | null };
+/** Which chip of an answer shows its card, by the chip's `place` (see `chipElements`). */
+type ShownChip = { hovered: string | null; pinned: string | null };
 const NO_CHIP: ShownChip = { hovered: null, pinned: null };
 
 const ChipsContext = createContext<{
@@ -111,6 +110,29 @@ export function ChipsOfAnswer({ citations, language, complete, children }: { cit
   return <ChipsContext.Provider value={value}>{children}</ChipsContext.Provider>;
 }
 
+/** The room kept between a card and the edge of the box that cuts it, in pixels. */
+const EDGE = 8;
+
+/**
+ * The box that cuts what leaves it: the nearest element around the chip that scrolls or hides
+ * its overflow (the list of messages, which starts after the sidebar), or else the window.
+ */
+function boxAround(chip: Element): { left: number; right: number } {
+  for (let around = chip.parentElement; around; around = around.parentElement) {
+    const style = getComputedStyle(around);
+    if (/auto|scroll|hidden|clip/.test(`${style.overflowX} ${style.overflowY}`)) {
+      const box = around.getBoundingClientRect();
+      const left = box.left + around.clientLeft;
+      return { left, right: left + (around.clientWidth || box.width) };
+    }
+  }
+  return { left: 0, right: window.innerWidth };
+}
+
+/** Where a card stands: `left` from its chip's own left edge, and `room`, the most it may be wide. */
+type Spot = { left: number; room?: number };
+const UNDER_THE_CHIP: Spot = { left: 0 };
+
 /**
  * What the Markdown renderer draws for a <cite-chip> element: the chip's number, and a card with
  * each source it opens. It is one component for every render, and reads the chips from the answer
@@ -120,36 +142,59 @@ export function ChipsOfAnswer({ citations, language, complete, children }: { cit
  * The card is open while a mouse is over the chip or the card, and a click, a tap or the keyboard
  * pins it open. A click comes after the mouse has entered, so it never closes a card that the
  * mouse opened: it pins it. A second click or tap, Escape, a press anywhere else, or leaving the
- * chip with the keyboard closes a pinned card. A finger opens no card by passing over a chip: a
- * touch screen never says that the finger left, and the card would stay.
+ * chip with the keyboard closes a pinned card. A finger opens no card while it is down (a scroll
+ * that starts on a chip opens none): the click that a tap ends with pins the card.
  */
-export function TokenChip({ label, order }: { label?: number | string; order?: number | string }) {
+export function TokenChip({ label, place = "" }: { label?: number | string; place?: string }) {
   const { byLabel, language, complete, shown, setShown } = useContext(ChipsContext);
-  const place = Number(order);
   const citation = byLabel.get(Number(label));
   const wrap = useRef<HTMLSpanElement>(null);
-  // The side the card opens to: away from the nearer edge of the window, so it is never cut.
-  const [side, setSide] = useState<"left" | "right">("left");
+  const card = useRef<HTMLSpanElement>(null);
+  const [spot, setSpot] = useState(UNDER_THE_CHIP);
   // One card at a time: the one a mouse is over, else the pinned one.
   const open = citation !== undefined && (shown.hovered ?? shown.pinned) === place;
   const held = shown.hovered === place || shown.pinned === place;
+  // The card stands under its chip, toward the side with more room, and is moved and narrowed as
+  // far as it must be to stay whole inside the box that would cut it. It is put again when it
+  // changes size: the cited lines come after the card has opened.
   useLayoutEffect(() => {
-    if (open && wrap.current) setSide(wrap.current.getBoundingClientRect().left > window.innerWidth / 2 ? "right" : "left");
+    const chip = wrap.current;
+    const shownCard = card.current;
+    if (!open || !chip || !shownCard) return;
+    const put = () => {
+      const box = boxAround(chip);
+      const at = chip.getBoundingClientRect();
+      const room = Math.max(Math.round(box.right - box.left) - 2 * EDGE, 0);
+      const width = Math.min(shownCard.getBoundingClientRect().width, room);
+      const start = (at.left + at.right) / 2 > (box.left + box.right) / 2 ? at.right - width : at.left;
+      const left = Math.round(Math.max(box.left + EDGE, Math.min(start, box.right - EDGE - width)) - at.left);
+      setSpot((was) => (was.left === left && was.room === room ? was : { left, room }));
+    };
+    put();
+    if (typeof ResizeObserver === "undefined") return;
+    const resized = new ResizeObserver(put);
+    resized.observe(shownCard);
+    return () => resized.disconnect();
   }, [open]);
-  // A press anywhere else, and Escape, close the card. Nothing else does in every browser: after
-  // a tap no pointer leaves, and some browsers give a clicked button no focus that it could lose.
+  // A press anywhere else, and Escape, close the card. Nothing else does in every browser: some
+  // give a clicked button no focus that it could lose. And a mouse that is over anything else has
+  // left: a chip that Markdown drew anew under the mouse is never told so by its own element.
   useEffect(() => {
     if (!held) return;
+    const outside = (event: Event) => !(event.target instanceof Node && wrap.current?.contains(event.target));
     const release = () => setShown((was) => (was.hovered !== place && was.pinned !== place ? was : {
       hovered: was.hovered === place ? null : was.hovered,
       pinned: was.pinned === place ? null : was.pinned,
     }));
-    const pressed = (event: Event) => { if (!(event.target instanceof Node && wrap.current?.contains(event.target))) release(); };
+    const pressed = (event: Event) => { if (outside(event)) release(); };
+    const over = (event: Event) => { if (outside(event)) setShown((was) => (was.hovered === place ? { ...was, hovered: null } : was)); };
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") release(); };
     document.addEventListener("pointerdown", pressed);
+    document.addEventListener("pointerover", over);
     document.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("pointerdown", pressed);
+      document.removeEventListener("pointerover", over);
       document.removeEventListener("keydown", key);
     };
   }, [held, place, setShown]);
@@ -176,7 +221,7 @@ export function TokenChip({ label, order }: { label?: number | string; order?: n
         <bdi>{Number(label)}</bdi>
       </button>
       {open && citation ? (
-        <span className={`chip-card chip-card-${side}`} role="tooltip">
+        <span ref={card} className="chip-card" role="tooltip" style={{ left: spot.left, ...(spot.room === undefined ? {} : { "--chip-room": `${spot.room}px` }) } as CSSProperties}>
           {citation.sources.map((source) => <SourceView key={source.key} source={source} language={language} />)}
         </span>
       ) : null}

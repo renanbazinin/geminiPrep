@@ -212,6 +212,9 @@ export async function streamWithPackage(options: {
       onActivity: (text) => send({ event: "activity", data: { text } }),
       onStep: (text) => send({ event: "step", data: { text } }),
       onEvent: (event) => {
+        // Two notices say how the text itself was shown, and are no note for the user. A page that
+        // sends no `citationChips` is one from before them: it would show each as a note over the answer.
+        if (!request.citationChips && event.type === "notice" && (event.code === "remark" || event.code === "citations_only")) return;
         const data = largeFilesEventOf(event);
         if (data) send({ event: "largeFiles", data });
       },

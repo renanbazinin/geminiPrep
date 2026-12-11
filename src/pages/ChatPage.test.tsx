@@ -377,7 +377,8 @@ it("marks an answer as one about files at the library's first event, so one that
   await screen.findByText("The first was at tx 250⟦1⟧ and the");
   fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
   await chat.idle();
-  expect(chat.stored().at(-1)).toMatchObject({ status: "stopped", content: "The first was at tx 250⟦1⟧ and the", citations: [] });
+  // The page stores a conversation in an effect, a moment after the Stop button has left.
+  await waitFor(() => expect(chat.stored().at(-1)).toMatchObject({ status: "stopped", content: "The first was at tx 250⟦1⟧ and the", citations: [] }));
   await chat.ask("And the last one?");
   await screen.findByText("At tx 5000.");
   await chat.idle();
@@ -391,7 +392,7 @@ it("marks an answer as one about files at the library's first event, so one that
   await screen.findByText("⟦1⟧");
   fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
   await chat.idle();
-  expect(chat.stored().at(-1)).toMatchObject({ status: "stopped", content: "⟦1⟧", citations: [] });
+  await waitFor(() => expect(chat.stored().at(-1)).toMatchObject({ status: "stopped", content: "⟦1⟧", citations: [] }));
   await chat.ask("Once more: which line?");
   await chat.idle();
   // The answer that was only a token, with no chip known, has nothing to say: it is left out.

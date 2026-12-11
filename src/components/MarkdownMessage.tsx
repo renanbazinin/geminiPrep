@@ -5,7 +5,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { AnswerChip } from "../../shared/contracts";
-import type { ChipLanguage } from "../lib/chips";
+import { awayFromAddresses, type ChipLanguage } from "../lib/chips";
 import { ChipsOfAnswer, ChipSources, TokenChip, chipElements } from "./CitationChips";
 
 let mermaidConfigured = false;
@@ -149,7 +149,7 @@ export function MarkdownMessage({
     <AnswerEnded.Provider value={complete}>
       <ChipsOfAnswer citations={citations ?? NO_CHIPS} language={language} complete={complete}>
         <ReactMarkdown remarkPlugins={GFM} rehypePlugins={citations ? WITH_CHIPS : PLAIN} components={COMPONENTS}>
-          {children}
+          {citations ? awayFromAddresses(children) : children}
         </ReactMarkdown>
         {citations?.length && complete ? <ChipSources citations={citations} language={language} /> : null}
       </ChipsOfAnswer>
