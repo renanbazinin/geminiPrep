@@ -19,7 +19,12 @@ const TOKEN = /\u27e6\d+\u27e7/g;
 const BARE_ADDRESS = /https?:\/\/|www\./i;
 /** The number or the letter that opens an item of a list: "1." or "a)" at the start of a line. */
 const ITEM_MARK = /^[ \t]*(?:\p{N}+|\p{L})[.)]/gmu;
-/** Whether a text says something by itself: it has a letter or a digit that is not the mark of a list's item. */
+/**
+ * Whether a text says something by itself: it has a letter or a digit that is not the mark of a
+ * list's item. A line that is one number or one letter before a full stop or a bracket ("20.",
+ * "A)") reads as such a mark, list or not: an answer that is only that goes with its sources in
+ * words too, and loses nothing.
+ */
 const said = (text: string) => /[\p{L}\p{N}]/u.test(text.replace(ITEM_MARK, ""));
 
 /**

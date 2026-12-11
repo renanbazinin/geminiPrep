@@ -1,7 +1,7 @@
 // The chips of an answer about files: a numbered chip where each citation stood, a card with the
 // file, the place and the cited lines, and the list of sources under the answer. The work between
 // the library's result and these elements is `llm-large-files/client`'s (0.99.19).
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { fetchSourceLines, sourceCard, sourcesList, tokenPieces, type CitedSource, type SourceLines } from "llm-large-files/client";
 import type { AnswerChip, PageSource } from "../../shared/contracts";
 import type { ChipLanguage } from "../lib/chips";
@@ -21,9 +21,10 @@ type HastNode = { type: string; value?: string; tagName?: string; properties?: R
  * element. `place` names the chip among the chips of the answer: its label, and which of the
  * tokens with that label it is, in the order they are drawn. The library gives each chip a label
  * of its own, so the place stays the chip's own when more text arrives, also where Markdown moves
- * text (a footnote goes to the end of the answer). Only a label that stands twice, once of them
- * in a footnote, can change places. The plugin runs after the sanitizer, which would remove the
- * element.
+ * text (a footnote goes to the end of the answer). A label that stands twice can change places:
+ * when one of the two is in a footnote, or when the earlier one stops being a chip as more text
+ * arrives (it becomes code, or the text of an image). The plugin runs after the sanitizer, which
+ * would remove the element.
  *
  * Code is left as it is: the library writes no token there, so one that stands in code is the
  * code's own text. A chip never stands inside a link, where it could not be pressed by itself:
@@ -59,7 +60,7 @@ export function chipElements() {
 }
 
 /** One source of a card: the file, the place, a note when the place is not sure, and the cited lines. */
-function SourceView({ source, language }: { source: PageSource; language: ChipLanguage }) {
+function SourceView({ source, language, drawn }: { source: PageSource; language: ChipLanguage; drawn: () => void }) {
   const words = WORDS[language];
   const card = sourceCard(source, language);
   const [lines, setLines] = useState<SourceLines>();
@@ -70,6 +71,9 @@ function SourceView({ source, language }: { source: PageSource; language: ChipLa
     // The source of a key and version is the same source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source.key, source.version]);
+  // The lines make the card wider. It is put in its place in the draw that shows them, so the
+  // browser never lays it out where it was: there it would pass the edge of the list for a moment.
+  useLayoutEffect(drawn, [lines, drawn]);
   const note = card.state !== "ok" ? words[card.state] : !card.shown ? words.notShown : undefined;
   return (
     <span className="chip-source">
@@ -165,9 +169,13 @@ export function TokenChip({ label, place = "" }: { label?: number | string; plac
   // One card at a time: the one a mouse is over, else the pinned one.
   const open = citation !== undefined && (shown.hovered ?? shown.pinned) === place;
   const held = shown.hovered === place || shown.pinned === place;
-  // An open card is put in its place after every draw (more text may have moved its chip), and
-  // when it changes size (the cited lines come after it has opened), when the box that would cut
-  // it does, and when the window does.
+  // An open card is put in its place after every draw of its chip (more text may have moved it)
+  // and of its own lines (they come after it has opened, by a draw of the card alone), and when
+  // its size changes for any other reason, when the box that would cut it does, and when the
+  // window does.
+  const putAgain = useCallback(() => {
+    if (wrap.current && card.current) putCard(wrap.current, card.current);
+  }, []);
   useLayoutEffect(() => {
     if (open && wrap.current && card.current) putCard(wrap.current, card.current);
   });
@@ -235,7 +243,7 @@ export function TokenChip({ label, place = "" }: { label?: number | string; plac
       </button>
       {open && citation ? (
         <span ref={card} className="chip-card" role="tooltip">
-          {citation.sources.map((source) => <SourceView key={source.key} source={source} language={language} />)}
+          {citation.sources.map((source) => <SourceView key={source.key} source={source} language={language} drawn={putAgain} />)}
         </span>
       ) : null}
     </span>

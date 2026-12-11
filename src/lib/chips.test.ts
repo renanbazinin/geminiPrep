@@ -48,6 +48,7 @@ describe("an answer about files outside the page", () => {
       .toEqual({ content: "(app.log, line 250) (app.log, line 500)", modelText: "[[app.log:L250]] [[app.log:L500]]\n" });
     // Stopped before the chip of its only token came: nothing to send, and the caller leaves the message out.
     expect(answerForHistory({ role: "assistant", content: "⟦1⟧", citations: [] })).toEqual({ content: "" });
+    expect(answerForHistory({ role: "assistant", content: " \n", citations: [], modelText: " \n" })).toEqual({ content: "" });
   });
 
   it("sends chips with only punctuation around them in words too, never as a lone full stop or dashes", () => {
@@ -60,12 +61,22 @@ describe("an answer about files outside the page", () => {
       .toBe("1. (app.log, line 250)\n2. (app.log, line 500)");
     expect(answerForHistory({ role: "assistant", content: "a)⟦1⟧\n b)⟦2⟧", citations: [chip(1, 250), chip(2, 500)] }).content)
       .toBe("a) (app.log, line 250)\n b) (app.log, line 500)");
+    // Also past the ninth item, and with the letters and digits of any script.
+    expect(answerForHistory({ role: "assistant", content: "9.⟦1⟧\n10.⟦2⟧", citations: [chip(1, 250), chip(2, 500)] }).content)
+      .toBe("9. (app.log, line 250)\n10. (app.log, line 500)");
+    expect(answerForHistory({ role: "assistant", content: "א.⟦1⟧\nב.⟦2⟧", citations: [chip(1, 250), chip(2, 500)] }).content)
+      .toBe("א. (app.log, line 250)\nב. (app.log, line 500)");
     // A symbol is kept beside the words of its chip.
     expect(answerForHistory({ role: "assistant", content: "✅⟦1⟧", citations: [chip(1, 250)] }).content).toBe("✅ (app.log, line 250)");
-    // A text with a letter or a digit is an answer in its own words: only the tokens leave it.
+    // A text with a letter or a digit that is no item's mark is an answer in its own words: only the tokens leave it.
     expect(answerForHistory({ role: "assistant", content: "42⟦1⟧", citations: [chip(1, 250)], modelText: "42 [[app.log:L250]]" }))
       .toEqual({ content: "42", modelText: "42 [[app.log:L250]]" });
     expect(answerForHistory({ role: "assistant", content: "1.5⟦1⟧", citations: [chip(1, 250)] }).content).toBe("1.5");
+    // An item's mark is one number or one letter at the start of a line: a word and an abbreviation are none.
+    expect(answerForHistory({ role: "assistant", content: "Yes.⟦1⟧", citations: [chip(1, 250)] }).content).toBe("Yes.");
+    expect(answerForHistory({ role: "assistant", content: "p.m.⟦1⟧", citations: [chip(1, 250)] }).content).toBe("p.m.");
+    // An answer that is one number and a full stop reads as an item's mark: it goes with its source in words, and whole.
+    expect(answerForHistory({ role: "assistant", content: "20⟦1⟧.", citations: [chip(1, 250)] }).content).toBe("20 (app.log, line 250).");
     expect(answerForHistory({ role: "assistant", content: "1. Restart the pool⟦1⟧\n2. Watch it⟦2⟧", citations: [chip(1, 250), chip(2, 500)] }).content)
       .toBe("1. Restart the pool\n2. Watch it");
   });

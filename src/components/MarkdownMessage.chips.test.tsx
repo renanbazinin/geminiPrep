@@ -81,6 +81,9 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
     expect(container.querySelector("strong")?.textContent).toBe("https://api.example.com/v1/pay");
     expect(container.querySelector("p")?.textContent).toBe("The call is POST https://api.example.com/v1/pay. 1 Next (see https://api.example.com/v1/pay) 1, or \"https://api.example.com/v1/pay\" 2; the endpoint is https://api.example.com/v1/pay 2.");
     expect([...container.querySelectorAll("button.chip")].every((each) => each.closest("a") === null)).toBe(true);
+    // The same before the first chip has come: the answer is about files from its first character.
+    const early = render(<MarkdownMessage citations={[]} complete={false}>{"Pay at https://example.com/pay.⟦1⟧ Next"}</MarkdownMessage>);
+    expect(early.container.querySelector("a")?.getAttribute("href")).toBe("https://example.com/pay");
   });
 
   it("leaves an address as it was written, also one that holds the characters of a token", () => {
@@ -386,6 +389,11 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
       observe(element: Element) { this.watched.push(element); }
       disconnect() { this.watched = []; }
     });
+    // The cited lines come when the test says so.
+    let arrive = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      arrive = () => resolve(Response.json({ document: { id: "doc_1", name: "note.txt" }, version: "v1", lines: [{ n: 2, text: "The door code changed to 4471." }], truncated: false }));
+    })));
     const draw = (text: string) => <div className="list" style={{ overflowY: "auto" }}><MarkdownMessage citations={[chip(1, 2)]} complete={false}>{text}</MarkdownMessage></div>;
     const placeOf = (card: HTMLElement) => ({ left: card.style.left, room: card.style.getPropertyValue("--chip-room") });
     try {
@@ -397,10 +405,17 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
       expect(placeOf(card)).toEqual({ left: "-65px", room: "984px" });
       const watcher = watchers.find((each) => each.watched.includes(card))!;
       expect(watcher.watched).toEqual([card, view.container.querySelector(".list")]);
-      // The cited lines arrive and the card grows.
+      // The cited lines arrive and the card grows: it is in its place in the draw that shows them,
+      // before the browser has said anything of its size.
       boxes["chip-card"] = { left: 0, width: 480 };
-      watcher.changed();
+      arrive();
+      await screen.findByText("The door code changed to 4471.");
       expect(placeOf(card)).toEqual({ left: "-460px", room: "984px" });
+      // The card changes size by itself (a line of it wraps another way): the browser tells.
+      boxes["chip-card"] = { left: 0, width: 440 };
+      watcher.changed();
+      expect(placeOf(card)).toEqual({ left: "-420px", room: "984px" });
+      boxes["chip-card"] = { left: 0, width: 480 };
       // The list gets narrower, and the line wraps so that the chip stands elsewhere.
       Object.assign(boxes, { list: { left: 280, width: 620 }, "chip-wrap": { left: 700, width: 20 } });
       watcher.changed();
@@ -417,6 +432,10 @@ describe("MarkdownMessage with the chips of an answer about files", () => {
       await user.keyboard("{Escape}");
       expect(view.container.querySelector(".chip-card")).toBeNull();
       expect(watcher.watched).toEqual([]);
+      // And the window tells it nothing more.
+      boxes["chip-wrap"] = { left: 300, width: 20 };
+      fireEvent(window, new Event("resize"));
+      expect(placeOf(card)).toEqual({ left: "-460px", room: "984px" });
     } finally {
       rect.mockRestore();
     }
