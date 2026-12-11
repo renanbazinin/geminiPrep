@@ -973,7 +973,7 @@ describe("chips of an answer about files (npm engine)", () => {
   }
 
   /** A second question in a chat whose first answer the page drew with a chip. */
-  const followUp = (documentId: string, answer) => chatBody(documentId, { messages: [
+  const followUp = (documentId: string, answer) => chatBody(documentId, { citationChips: true, messages: [
     { role: "user", content: "How many deadlocks happened?", files: [{ kind: "document", name: "app.log", mimeType: "text/plain", documentId }] },
     { role: "assistant", ...answer },
     { role: "user", content: "And the last one?" },
@@ -982,7 +982,7 @@ describe("chips of an answer about files (npm engine)", () => {
 
   it("sends a token where the model wrote a citation mark, the chip with it, and the model's own text for the history", async () => {
     const { largeFiles, meta } = await largeLog();
-    const response = await request(createApp({ fetchImpl: gemini([], meta.id, WRITTEN), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id));
+    const response = await request(createApp({ fetchImpl: gemini([], meta.id, WRITTEN), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, { citationChips: true }));
 
     expect(response.status).toBe(200);
     const streamed = events(response.text);
@@ -1003,6 +1003,40 @@ describe("chips of an answer about files (npm engine)", () => {
     expect(finish.sources[0]).not.toHaveProperty("quote");
     expect(finish.modelText).toBe(WRITTEN);
     expect(JSON.stringify(typed)).not.toContain("deadlock detected");
+  });
+
+  it("sends a page that draws no chips each citation in words, with no token and no chip", async () => {
+    // A tab that was open before the server learned to send tokens: it would show one as text.
+    const { largeFiles, meta } = await largeLog();
+    const response = await request(createApp({ fetchImpl: gemini([], meta.id, WRITTEN), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id));
+
+    expect(response.status).toBe(200);
+    const streamed = events(response.text);
+    expect(streamed.filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe("There were 20 deadlocks, the first at tx 250 (app.log L250).");
+    const typed = streamed.filter((event) => event.event === "largeFiles").map((event) => event.data);
+    expect(typed.filter((event) => event.type === "citation")).toEqual([]);
+    expect(typed.at(-1).result).not.toHaveProperty("anchors");
+    expect(response.text).not.toContain("⟦");
+  });
+
+  it("goes on after an answer that was only citation marks, which the page shows as chips alone", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const first = await request(createApp({ fetchImpl: gemini([], meta.id, "[[app.log:L250]]"), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, { citationChips: true }));
+    const streamed = events(first.text);
+    expect(streamed.filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe("⟦1⟧");
+    expect(streamed.filter((event) => event.event === "largeFiles").map((event) => event.data).at(-1).result.modelText).toBe("[[app.log:L250]]");
+
+    // The page sends such an answer as its source in words: a turn with no text is refused.
+    const bodies = [];
+    const second = await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000 [[app.log:L5000]]."), largeFiles }))
+      .post("/api/chat/stream")
+      .send(followUp(meta.id, { content: "(app.log, line 250)", modelText: "[[app.log:L250]]" }));
+    expect(second.status).toBe(200);
+    expect(modelTurns(bodies[0])[0]).toBe("[[app.log:L250]]");
+    expect(events(second.text).filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe("The last one was at tx 5000⟦1⟧.");
+    // With no text at all the request is refused, so the page never sends one (answerForHistory).
+    const empty = await request(createApp({ fetchImpl: gemini([], meta.id, "x"), largeFiles })).post("/api/chat/stream").send(followUp(meta.id, { content: "", modelText: "[[app.log:L250]]" }));
+    expect(empty.status).toBe(400);
   });
 
   it("gives the tool loop an earlier answer as the model wrote it, not as the page showed it", async () => {
@@ -1058,6 +1092,18 @@ describe("chips of an answer about files (npm engine)", () => {
     expect(validateChatRequest(followUp(id, { content: SHOWN, modelText: "" }), catalogs).messages[1]).toEqual({ role: "assistant", content: SHOWN });
     expect(() => validateChatRequest(followUp(id, { content: SHOWN, modelText: { text: WRITTEN } }), catalogs)).toThrow(/messages\[1\]\.modelText must be text/);
     expect(() => validateChatRequest(followUp(id, { content: SHOWN, modelText: "x".repeat(1_000_000) }), catalogs)).toThrow(/Conversation history cannot exceed/);
+    // No request to a model holds both texts of an answer, so the longer one is counted, not their sum.
+    expect(validateChatRequest(followUp(id, { content: "x".repeat(600_000), modelText: "y".repeat(600_000) }), catalogs).messages[1].modelText).toHaveLength(600_000);
+    expect(() => validateChatRequest(followUp(id, { content: "x".repeat(600_000), modelText: "y".repeat(1_000_000) }), catalogs)).toThrow(/Conversation history cannot exceed/);
+  });
+
+  it("takes the page's word that it draws chips, as true or false only", () => {
+    const catalogs = { vertexModels: resolveVertexChatModels(), geminiModels: resolveGeminiChatModels(), regions: resolveProbeRegions() };
+    const id = `doc_${"a".repeat(32)}`;
+    expect(validateChatRequest(chatBody(id, { citationChips: true }), catalogs).citationChips).toBe(true);
+    expect(validateChatRequest(chatBody(id, { citationChips: false }), catalogs)).not.toHaveProperty("citationChips");
+    expect(validateChatRequest(chatBody(id), catalogs)).not.toHaveProperty("citationChips");
+    expect(() => validateChatRequest(chatBody(id, { citationChips: "yes" }), catalogs)).toThrow(/citationChips must be true or false/);
   });
 
   it("serves the lines a chip's card shows, behind the password like every other route of a document", async () => {

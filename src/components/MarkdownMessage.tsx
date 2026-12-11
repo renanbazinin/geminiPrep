@@ -1,6 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import mermaid from "mermaid";
-import { Children, isValidElement, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { Children, createContext, isValidElement, useContext, useEffect, useId, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -92,9 +92,32 @@ function MermaidBlock({ source }: { source: string }) {
   );
 }
 
+/**
+ * Whether the answer has ended. The renderer's own components read it from here, so that they are
+ * the same components on every render of every answer: one made anew is a new component to React,
+ * which would draw it from nothing and lose its state (an open card, a "Copied" mark).
+ */
+const AnswerEnded = createContext(true);
+
+/** A code block, or a Mermaid diagram once the answer has ended: a diagram that is half written cannot be drawn. */
+function Pre({ children }: { children?: ReactNode }) {
+  const ended = useContext(AnswerEnded);
+  const mermaidSource = mermaidSourceFromPre(children);
+  if (mermaidSource && ended) return <MermaidBlock source={mermaidSource} />;
+  return <CodePre>{children}</CodePre>;
+}
+
+function Link({ href, children }: { href?: string; children?: ReactNode }) {
+  return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
+}
+
+// "cite-chip" is the chip plugin's own element, so it is no key of the renderer's type.
+const COMPONENTS = { "cite-chip": TokenChip, pre: Pre, a: Link } as Components;
+const GFM = [remarkGfm];
 /** The sanitizer alone, and the sanitizer followed by the plugin that turns tokens into chips. */
 const PLAIN = [rehypeSanitize];
 const WITH_CHIPS = [rehypeSanitize, chipElements];
+const NO_CHIPS: readonly AnswerChip[] = [];
 
 export function MarkdownMessage({
   children,
@@ -114,21 +137,6 @@ export function MarkdownMessage({
   citations?: readonly AnswerChip[];
   language?: ChipLanguage;
 }) {
-  // The same components on every render of an answer: one made anew is a new component to React,
-  // which would draw it from nothing and lose its state (an open card, a "Copied" mark).
-  const components = useMemo(() => ({
-    // "cite-chip" is the plugin's own element, so it is no key of the renderer's type.
-    "cite-chip": TokenChip,
-    pre: ({ children: preChildren }: { children?: ReactNode }) => {
-      const mermaidSource = mermaidSourceFromPre(preChildren);
-      if (mermaidSource && complete) return <MermaidBlock source={mermaidSource} />;
-      return <CodePre>{preChildren}</CodePre>;
-    },
-    a: ({ href, children: linkChildren }: { href?: string; children?: ReactNode }) => (
-      <a href={href} target="_blank" rel="noreferrer">{linkChildren}</a>
-    ),
-  }) as Components, [complete]);
-
   if (wrapAsMermaid && !hasMermaidFence(children)) {
     const source = children.trim();
     if (!source) return null;
@@ -136,16 +144,15 @@ export function MarkdownMessage({
     return <MermaidBlock source={source} />;
   }
 
-  const markdown = (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={citations ? WITH_CHIPS : PLAIN} components={components}>
-      {children}
-    </ReactMarkdown>
-  );
-  if (!citations) return markdown;
+  // One shape for every message, so that nothing is drawn anew when an answer turns out to be about files.
   return (
-    <ChipsOfAnswer citations={citations} language={language}>
-      {markdown}
-      {citations.length && complete ? <ChipSources citations={citations} language={language} /> : null}
-    </ChipsOfAnswer>
+    <AnswerEnded.Provider value={complete}>
+      <ChipsOfAnswer citations={citations ?? NO_CHIPS} language={language} complete={complete}>
+        <ReactMarkdown remarkPlugins={GFM} rehypePlugins={citations ? WITH_CHIPS : PLAIN} components={COMPONENTS}>
+          {children}
+        </ReactMarkdown>
+        {citations?.length && complete ? <ChipSources citations={citations} language={language} /> : null}
+      </ChipsOfAnswer>
+    </AnswerEnded.Provider>
   );
 }

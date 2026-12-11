@@ -1,7 +1,7 @@
 // The chips of an answer about files: a numbered chip where each citation stood, a card with the
 // file, the place and the cited lines, and the list of sources under the answer. The work between
 // the library's result and these elements is `llm-large-files/client`'s (0.99.19).
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { fetchSourceLines, sourceCard, sourcesList, tokenPieces, type CitedSource, type SourceLines } from "llm-large-files/client";
 import type { AnswerChip, PageSource } from "../../shared/contracts";
 import type { ChipLanguage } from "../lib/chips";
@@ -16,23 +16,45 @@ const WORDS = {
 
 type HastNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastNode[] };
 
+/** A token inside an address: as Markdown wrote it there (percent-encoded), or as it stood. */
+const TOKEN_IN_ADDRESS = /%E2%9F%A6\d+%E2%9F%A7|\u27e6\d+\u27e7/gi;
+
 /**
- * A rehype plugin: each ⟦n⟧ of the rendered text becomes a <cite-chip label="n"> element. It runs
- * after the sanitizer, which would remove the element. Code is left as it is: the library writes
- * no token there, so one that stands in code is the code's own text.
+ * A rehype plugin: each ⟦n⟧ of the rendered text becomes a <cite-chip label="n" order="i">
+ * element, where `order` is its place among the chips of the answer. It runs after the sanitizer,
+ * which would remove the element.
+ *
+ * Code is left as it is: the library writes no token there, so one that stands in code is the
+ * code's own text. A chip never stands inside a link: Markdown takes a token that follows an
+ * address ("https://example.com/pay⟦1⟧") into the link, so the token is cut out of the address,
+ * and its chip is put after the link.
  */
 export function chipElements() {
-  const visit = (node: HastNode): void => {
-    if (!Array.isArray(node.children) || node.tagName === "code" || node.tagName === "pre") return;
-    node.children = node.children.flatMap((child): HastNode[] => {
-      if (child.type === "element") visit(child);
-      if (child.type !== "text") return [child];
-      return tokenPieces(child.value ?? "").map((piece): HastNode => ("text" in piece
-        ? { type: "text", value: piece.text }
-        : { type: "element", tagName: "cite-chip", properties: { label: piece.label }, children: [] }));
-    });
+  return (tree: HastNode) => {
+    let order = 0;
+    const visit = (node: HastNode, afterLink?: HastNode[]): void => {
+      if (!Array.isArray(node.children) || node.tagName === "code" || node.tagName === "pre") return;
+      node.children = node.children.flatMap((child): HastNode[] => {
+        if (child.type === "element" && child.tagName === "a") {
+          const chips: HastNode[] = [];
+          visit(child, chips);
+          const address = child.properties?.href;
+          if (typeof address === "string") child.properties = { ...child.properties, href: address.replace(TOKEN_IN_ADDRESS, "") };
+          return [child, ...chips];
+        }
+        if (child.type === "element") visit(child, afterLink);
+        if (child.type !== "text") return [child];
+        return tokenPieces(child.value ?? "").flatMap((piece): HastNode[] => {
+          if ("text" in piece) return [{ type: "text", value: piece.text }];
+          const chip: HastNode = { type: "element", tagName: "cite-chip", properties: { label: piece.label, order: order++ }, children: [] };
+          if (!afterLink) return [chip];
+          afterLink.push(chip);
+          return [];
+        });
+      });
+    };
+    visit(tree);
   };
-  return (tree: HastNode) => visit(tree);
 }
 
 /** One source of a card: the file, the place, a note when the place is not sure, and the cited lines. */
@@ -65,32 +87,93 @@ function SourceView({ source, language }: { source: PageSource; language: ChipLa
   );
 }
 
+/** Which chip of an answer shows its card, by the chip's place among the chips of the answer. */
+type ShownChip = { hovered: number | null; pinned: number | null };
+const NO_CHIP: ShownChip = { hovered: null, pinned: null };
+
+const ChipsContext = createContext<{
+  byLabel: ReadonlyMap<number, AnswerChip>;
+  language: ChipLanguage;
+  complete: boolean;
+  shown: ShownChip;
+  setShown: Dispatch<SetStateAction<ShownChip>>;
+}>({ byLabel: new Map(), language: "en", complete: true, shown: NO_CHIP, setShown: () => undefined });
+
 /**
- * A chip: its number, and a card with each source it opens. The card is open while the pointer is
- * over the chip or the card, and a click, a tap or the keyboard pins it open: a click comes after
- * the pointer has entered, so it must never close a card that the pointer opened. A second click,
- * Escape, or leaving the chip with the keyboard takes the pin off.
+ * Gives the chips of one answer to every `TokenChip` drawn inside it, and holds which of them
+ * shows its card. That is kept here, for the whole answer, and not in each chip: so one card is
+ * open at a time, and a card stays open when Markdown draws its chip anew as more text arrives.
  */
-export function Chip({ label, citation, language }: { label: number; citation: AnswerChip | undefined; language: ChipLanguage }) {
-  const [hovered, setHovered] = useState(false);
-  const [pinned, setPinned] = useState(false);
+export function ChipsOfAnswer({ citations, language, complete, children }: { citations: readonly AnswerChip[]; language: ChipLanguage; complete: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState(NO_CHIP);
+  const byLabel = useMemo(() => new Map(citations.map((citation) => [citation.anchor.label, citation])), [citations]);
+  const value = useMemo(() => ({ byLabel, language, complete, shown, setShown }), [byLabel, language, complete, shown]);
+  return <ChipsContext.Provider value={value}>{children}</ChipsContext.Provider>;
+}
+
+/**
+ * What the Markdown renderer draws for a <cite-chip> element: the chip's number, and a card with
+ * each source it opens. It is one component for every render, and reads the chips from the answer
+ * around it: a renderer made anew when a citation arrives would be a new component, and React
+ * would close every open card of the answer.
+ *
+ * The card is open while a mouse is over the chip or the card, and a click, a tap or the keyboard
+ * pins it open. A click comes after the mouse has entered, so it never closes a card that the
+ * mouse opened: it pins it. A second click or tap, Escape, a press anywhere else, or leaving the
+ * chip with the keyboard closes a pinned card. A finger opens no card by passing over a chip: a
+ * touch screen never says that the finger left, and the card would stay.
+ */
+export function TokenChip({ label, order }: { label?: number | string; order?: number | string }) {
+  const { byLabel, language, complete, shown, setShown } = useContext(ChipsContext);
+  const place = Number(order);
+  const citation = byLabel.get(Number(label));
+  const wrap = useRef<HTMLSpanElement>(null);
   // The side the card opens to: away from the nearer edge of the window, so it is never cut.
   const [side, setSide] = useState<"left" | "right">("left");
-  const sideOf = (element: HTMLElement) => (element.getBoundingClientRect().left > window.innerWidth / 2 ? "right" : "left");
+  // One card at a time: the one a mouse is over, else the pinned one.
+  const open = citation !== undefined && (shown.hovered ?? shown.pinned) === place;
+  const held = shown.hovered === place || shown.pinned === place;
+  useLayoutEffect(() => {
+    if (open && wrap.current) setSide(wrap.current.getBoundingClientRect().left > window.innerWidth / 2 ? "right" : "left");
+  }, [open]);
+  // A press anywhere else, and Escape, close the card. Nothing else does in every browser: after
+  // a tap no pointer leaves, and some browsers give a clicked button no focus that it could lose.
+  useEffect(() => {
+    if (!held) return;
+    const release = () => setShown((was) => (was.hovered !== place && was.pinned !== place ? was : {
+      hovered: was.hovered === place ? null : was.hovered,
+      pinned: was.pinned === place ? null : was.pinned,
+    }));
+    const pressed = (event: Event) => { if (!(event.target instanceof Node && wrap.current?.contains(event.target))) release(); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") release(); };
+    document.addEventListener("pointerdown", pressed);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", pressed);
+      document.removeEventListener("keydown", key);
+    };
+  }, [held, place, setShown]);
+
+  // An answer that ended without this chip's citation (it was stopped before it came): nothing to open, so nothing is drawn.
+  if (!citation && complete) return null;
   const names = citation?.sources.map((source) => sourceCard(source, language).label).filter(Boolean).join("; ");
-  const open = hovered || pinned;
   return (
-    <span className="chip-wrap" onMouseEnter={(event) => { setSide(sideOf(event.currentTarget)); setHovered(true); }} onMouseLeave={() => setHovered(false)}>
+    <span
+      ref={wrap}
+      className="chip-wrap"
+      onPointerEnter={(event) => { if (citation && event.pointerType !== "touch") setShown((was) => (was.hovered === place ? was : { ...was, hovered: place })); }}
+      onPointerLeave={() => setShown((was) => (was.hovered === place ? { ...was, hovered: null } : was))}
+    >
       <button
         type="button"
         className="chip"
         aria-expanded={open}
-        aria-label={`${WORDS[language].sources}: ${names || label}`}
-        onClick={(event) => { setSide(sideOf(event.currentTarget)); setPinned((was) => !was); }}
-        onKeyDown={(event) => { if (event.key === "Escape") { setPinned(false); setHovered(false); } }}
-        onBlur={() => setPinned(false)}
+        aria-label={`${WORDS[language].sources}: ${names || Number(label)}`}
+        onClick={() => { if (citation) setShown((was) => ({ ...was, pinned: was.pinned === place ? null : place })); }}
+        // Focus that moves to another control: the keyboard left. A press on the card's own text moves it nowhere.
+        onBlur={(event) => { if (event.relatedTarget instanceof Node && !wrap.current?.contains(event.relatedTarget)) setShown((was) => (was.pinned === place ? { ...was, pinned: null } : was)); }}
       >
-        <bdi>{label}</bdi>
+        <bdi>{Number(label)}</bdi>
       </button>
       {open && citation ? (
         <span className={`chip-card chip-card-${side}`} role="tooltip">
@@ -99,24 +182,6 @@ export function Chip({ label, citation, language }: { label: number; citation: A
       ) : null}
     </span>
   );
-}
-
-const ChipsContext = createContext<{ byLabel: ReadonlyMap<number, AnswerChip>; language: ChipLanguage }>({ byLabel: new Map(), language: "en" });
-
-/** Gives the chips of one answer to every `TokenChip` drawn inside it. */
-export function ChipsOfAnswer({ citations, language, children }: { citations: readonly AnswerChip[]; language: ChipLanguage; children: ReactNode }) {
-  const value = useMemo(() => ({ byLabel: new Map(citations.map((citation) => [citation.anchor.label, citation])), language }), [citations, language]);
-  return <ChipsContext.Provider value={value}>{children}</ChipsContext.Provider>;
-}
-
-/**
- * What the Markdown renderer draws for a <cite-chip> element. It is one component for every
- * render, and reads the chips from the answer around it: a renderer made anew when a citation
- * arrives would be a new component, and React would close every open card of the answer.
- */
-export function TokenChip({ label }: { label?: number | string }) {
-  const { byLabel, language } = useContext(ChipsContext);
-  return <Chip label={Number(label)} citation={byLabel.get(Number(label))} language={language} />;
 }
 
 /** The list under the answer: each file once, with its places and the chips that open each. */

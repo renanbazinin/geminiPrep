@@ -447,6 +447,13 @@ export type ChatStreamRequest = {
    * (Settings → Large files). The server plans with it (npm engine); above it, files are searched.
    */
   largeFilesInlineTokens?: number;
+  /**
+   * The page draws citation chips: an answer about files comes with a token, ⟦1⟧, where each
+   * citation stood, and with `citation` events. Without it the citations are in words in the
+   * text, "(app.log L250)", as a page that knows no chips shows them (a tab that was opened before
+   * the server learned to send tokens, say).
+   */
+  citationChips?: boolean;
   messages: ChatStreamRequestMessage[];
 };
 

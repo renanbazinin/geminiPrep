@@ -23,6 +23,9 @@ describe("an answer about files outside the page", () => {
     expect(textToCopy(SHOWN, [chip(1, 250), chip(2, 500)], "en")).toBe("There were 20 deadlocks, the first at tx 250 (app.log, line 250) and the second at tx 500 (app.log, line 500).");
     expect(textToCopy("הראשון ב-250⟦1⟧.", [chip(1, 250)], "he")).toBe("הראשון ב-250 (app.log, שורה 250).");
     expect(textToCopy("Still writing⟦3⟧", [], "en")).toBe("Still writing");
+    // One space before the words, and none where they open the text or a line, or follow a space.
+    expect(textToCopy("⟦1⟧ was the first.\n⟦2⟧ was the second, see ⟦1⟧⟦2⟧.", [chip(1, 250), chip(2, 500)], "en"))
+      .toBe("(app.log, line 250) was the first.\n(app.log, line 500) was the second, see (app.log, line 250) (app.log, line 500).");
   });
 
   it("sends an answer about files without tokens, and the model's own text beside it", () => {
@@ -35,6 +38,16 @@ describe("an answer about files outside the page", () => {
     expect(answerForHistory({ role: "assistant", content: "There were 20 deadlocks, the first at tx 250⟦1⟧ and the", citations: [chip(1, 250)] }))
       .toEqual({ content: "There were 20 deadlocks, the first at tx 250 and the" });
     expect(answerForHistory({ role: "assistant", content: "The first at tx 250⟦1⟧", citations: [] })).toEqual({ content: "The first at tx 250" });
+  });
+
+  it("sends an answer that was only chips as its sources in words, never as an empty text", () => {
+    // The model answered with citation marks and nothing else: the page shows chips alone.
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧", citations: [chip(1, 250)], modelText: "[[app.log:L250]]" }))
+      .toEqual({ content: "(app.log, line 250)", modelText: "[[app.log:L250]]" });
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧ ⟦2⟧\n", citations: [chip(1, 250), chip(2, 500)], modelText: "[[app.log:L250]] [[app.log:L500]]\n" }))
+      .toEqual({ content: "(app.log, line 250) (app.log, line 500)", modelText: "[[app.log:L250]] [[app.log:L500]]\n" });
+    // Stopped before the chip of its only token came: nothing to send, and the caller leaves the message out.
+    expect(answerForHistory({ role: "assistant", content: "⟦1⟧", citations: [] })).toEqual({ content: "" });
   });
 
   it("leaves every other message as it is, such characters included", () => {

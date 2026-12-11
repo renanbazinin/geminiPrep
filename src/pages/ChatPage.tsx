@@ -100,7 +100,8 @@ function directionFor(text: string): "rtl" | "ltr" {
 async function messageHistory(messages: ChatMessage[]): Promise<ChatStreamRequest["messages"]> {
   return Promise.all(messages
     .filter((message) => message.status !== "error" && (
-      Boolean(message.content.trim())
+      // What the request will carry: an answer about files that was only tokens, with no chip known, has nothing to say.
+      Boolean(answerForHistory(message).content.trim())
       || Boolean(message.attachments?.length)
       || Boolean(message.generatedImages?.length)
       || Boolean(message.presentations?.length)
@@ -821,6 +822,8 @@ export function ChatPage() {
       ...(!image && settings.presentationTemplate ? { presentationTemplate: settings.presentationTemplate } : {}),
       // The user's lower token threshold, so the server plans files as this browser routed them.
       ...(inlineTokens !== undefined ? { largeFilesInlineTokens: inlineTokens } : {}),
+      // This page draws a chip for each citation of an answer about files.
+      citationChips: true,
       messages,
     };
   }

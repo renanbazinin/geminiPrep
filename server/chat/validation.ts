@@ -85,6 +85,9 @@ export function validateChatRequest(
     largeFilesInlineTokens = value;
   }
 
+  if (input.citationChips !== undefined && typeof input.citationChips !== "boolean") fail("citationChips must be true or false.");
+  const citationChips = input.citationChips === true;
+
   if (typeof input.model !== "string" || !input.model.trim()) fail("model is required.");
   const models = providerId === "vertex" ? catalogs.vertexModels : catalogs.geminiModels;
   let model = input.model.trim();
@@ -164,13 +167,14 @@ export function validateChatRequest(
     if (typeof entry.content !== "string") fail(`messages[${index}].content is required.`);
     totalCharacters += entry.content.length;
     // An answer about files as the model wrote it, with its citation marks: the tool loop sends it
-    // to the model in place of `content`. It is part of the history, so it counts toward its size.
+    // to the model in place of `content`. No request to a model holds both, so the longer of the
+    // two is what counts toward the size of the history.
     let modelText: string | undefined;
     if (entry.modelText !== undefined) {
       if (typeof entry.modelText !== "string") fail(`messages[${index}].modelText must be text.`);
       if (entry.role === "assistant" && entry.modelText) {
         modelText = entry.modelText;
-        totalCharacters += modelText.length;
+        totalCharacters += Math.max(modelText.length - entry.content.length, 0);
       }
     }
     let files: ChatRequestFilePart[] | undefined;
@@ -262,6 +266,7 @@ export function validateChatRequest(
     ...(cachedContent ? { cachedContent } : {}),
     ...(presentationTemplate ? { presentationTemplate } : {}),
     ...(largeFilesInlineTokens ? { largeFilesInlineTokens } : {}),
+    ...(citationChips ? { citationChips } : {}),
     messages,
   };
 }

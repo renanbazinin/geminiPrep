@@ -186,8 +186,9 @@ export async function streamWithPackage(options: {
       },
       documentIds: documentIds(request),
       contents: body.contents,
-      // Each citation mark leaves the text and a token, ⟦1⟧, stands where it was: the page draws a chip there.
-      citationMarkers: "token",
+      // For a page that draws chips, each citation mark leaves the text and a token, ⟦1⟧, stands
+      // where it was. Any other page gets each citation in words, "(app.log L250)": it would show a token as text.
+      citationMarkers: request.citationChips ? "token" : "keep",
       system: body.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") || undefined,
       ...(body.generationConfig ? { generationConfig: body.generationConfig } : {}),
       ...(explorerConfig ? { explorerGenerationConfig: explorerConfig } : {}),

@@ -10,7 +10,7 @@ type Chips = ReadonlyArray<{ anchor: AnswerChip["anchor"]; sources: CitedSource[
 
 /** The words of a chip's card: Hebrew for an answer with Hebrew letters, English for every other. */
 export function chipLanguage(text: string): ChipLanguage {
-  return /[֐-׿]/.test(text) ? "he" : "en";
+  return /[\u0590-\u05ff]/.test(text) ? "he" : "en";
 }
 
 /** The text without its tokens: nothing stands where a chip stood. */
@@ -20,14 +20,20 @@ export function withoutTokens(text: string): string {
 
 /**
  * The text for the clipboard: each chip as its sources in words, "(app.log, line 250)", and a
- * token whose chip is not known as nothing.
+ * token whose chip is not known as nothing. The words follow the text after one space, unless
+ * they open the text or a line.
  */
 export function textToCopy(text: string, citations: readonly AnswerChip[], language: ChipLanguage): string {
-  return tokenPieces(text, citations as Chips).map((piece) => {
-    if ("text" in piece) return piece.text;
+  let copied = "";
+  for (const piece of tokenPieces(text, citations as Chips)) {
+    if ("text" in piece) {
+      copied += piece.text;
+      continue;
+    }
     const names = (piece.citation?.sources ?? []).map((source) => sourceCard(source, language).label).filter(Boolean);
-    return names.length ? ` (${names.join("; ")})` : "";
-  }).join("");
+    if (names.length) copied += `${copied === "" || /\s$/.test(copied) ? "" : " "}(${names.join("; ")})`;
+  }
+  return copied;
 }
 
 /**
@@ -36,8 +42,14 @@ export function textToCopy(text: string, citations: readonly AnswerChip[], langu
  * the server sends to a model that reads no citation marks; `modelText`, the answer as the model
  * wrote it, goes beside it for the tool loop, which does. An answer that was stopped has no
  * `modelText`: it goes as its text without tokens.
+ *
+ * An answer that was only chips would be left with no text, which no request may carry: it goes
+ * as its sources in words, "(app.log, line 250)". With no chip known either (it was stopped before
+ * the first one came), its `content` is empty, and the caller leaves the message out.
  */
 export function answerForHistory(message: Pick<ChatMessage, "role" | "content" | "citations" | "modelText">): { content: string; modelText?: string } {
   if (message.role !== "assistant" || message.citations === undefined) return { content: message.content };
-  return { content: withoutTokens(message.content), ...(message.modelText ? { modelText: message.modelText } : {}) };
+  const text = withoutTokens(message.content);
+  const content = text.trim() ? text : textToCopy(message.content, message.citations, "en").trim();
+  return { content, ...(content && message.modelText ? { modelText: message.modelText } : {}) };
 }
