@@ -163,6 +163,16 @@ export function validateChatRequest(
     if (!isRole(entry.role)) fail(`messages[${index}].role is invalid.`);
     if (typeof entry.content !== "string") fail(`messages[${index}].content is required.`);
     totalCharacters += entry.content.length;
+    // An answer about files as the model wrote it, with its citation marks: the tool loop sends it
+    // to the model in place of `content`. It is part of the history, so it counts toward its size.
+    let modelText: string | undefined;
+    if (entry.modelText !== undefined) {
+      if (typeof entry.modelText !== "string") fail(`messages[${index}].modelText must be text.`);
+      if (entry.role === "assistant" && entry.modelText) {
+        modelText = entry.modelText;
+        totalCharacters += modelText.length;
+      }
+    }
     let files: ChatRequestFilePart[] | undefined;
     if (entry.files !== undefined) {
       if (!Array.isArray(entry.files) || entry.files.length === 0 || entry.files.length > MAX_FILES_PER_MESSAGE) {
@@ -220,7 +230,7 @@ export function validateChatRequest(
       });
     }
     if (!entry.content.trim() && !files) fail(`messages[${index}].content is required.`);
-    return { role: entry.role, content: entry.content, ...(files ? { files } : {}) };
+    return { role: entry.role, content: entry.content, ...(modelText ? { modelText } : {}), ...(files ? { files } : {}) };
   });
   if (messages.at(-1)?.role !== "user") fail("The last message must be from the user.");
   if (previousInteractionId && messages.some((message) => message.role !== "user")) fail("A stored interaction continuation accepts only new user input, not replayed history.");

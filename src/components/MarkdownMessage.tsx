@@ -5,7 +5,8 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { AnswerChip } from "../../shared/contracts";
-import { Chip, ChipSources, chipElements, type ChipLanguage } from "./CitationChips";
+import type { ChipLanguage } from "../lib/chips";
+import { ChipsOfAnswer, ChipSources, TokenChip, chipElements } from "./CitationChips";
 
 let mermaidConfigured = false;
 
@@ -91,6 +92,10 @@ function MermaidBlock({ source }: { source: string }) {
   );
 }
 
+/** The sanitizer alone, and the sanitizer followed by the plugin that turns tokens into chips. */
+const PLAIN = [rehypeSanitize];
+const WITH_CHIPS = [rehypeSanitize, chipElements];
+
 export function MarkdownMessage({
   children,
   complete = true,
@@ -101,17 +106,28 @@ export function MarkdownMessage({
   children: string;
   complete?: boolean;
   wrapAsMermaid?: boolean;
-  /** The chips of an answer about files: `children` holds a token, ⟦1⟧, where each one goes. */
+  /**
+   * The chips of an answer about files: `children` holds a token, ⟦1⟧, where each one goes. Given,
+   * even empty, a token is drawn as a chip (its card opens once its chip is known). Not given, the
+   * text is no answer about files, and such characters are shown as they are.
+   */
   citations?: readonly AnswerChip[];
   language?: ChipLanguage;
 }) {
-  // A token is drawn as a chip by its number; its card opens once its chip is known.
-  const chips = useMemo(() => {
-    const byLabel = new Map((citations ?? []).map((citation) => [citation.anchor.label, citation]));
-    const chip = ({ label }: { label?: number | string }) => <Chip label={Number(label)} citation={byLabel.get(Number(label))} language={language} />;
+  // The same components on every render of an answer: one made anew is a new component to React,
+  // which would draw it from nothing and lose its state (an open card, a "Copied" mark).
+  const components = useMemo(() => ({
     // "cite-chip" is the plugin's own element, so it is no key of the renderer's type.
-    return { "cite-chip": chip } as Components;
-  }, [citations, language]);
+    "cite-chip": TokenChip,
+    pre: ({ children: preChildren }: { children?: ReactNode }) => {
+      const mermaidSource = mermaidSourceFromPre(preChildren);
+      if (mermaidSource && complete) return <MermaidBlock source={mermaidSource} />;
+      return <CodePre>{preChildren}</CodePre>;
+    },
+    a: ({ href, children: linkChildren }: { href?: string; children?: ReactNode }) => (
+      <a href={href} target="_blank" rel="noreferrer">{linkChildren}</a>
+    ),
+  }) as Components, [complete]);
 
   if (wrapAsMermaid && !hasMermaidFence(children)) {
     const source = children.trim();
@@ -120,26 +136,16 @@ export function MarkdownMessage({
     return <MermaidBlock source={source} />;
   }
 
-  return (
-    <>
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={[rehypeSanitize, chipElements]}
-      components={{
-        ...chips,
-        pre: ({ children: preChildren }) => {
-          const mermaidSource = mermaidSourceFromPre(preChildren);
-          if (mermaidSource && complete) return <MermaidBlock source={mermaidSource} />;
-          return <CodePre>{preChildren}</CodePre>;
-        },
-        a: ({ href, children: linkChildren }) => (
-          <a href={href} target="_blank" rel="noreferrer">{linkChildren}</a>
-        ),
-      }}
-    >
+  const markdown = (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={citations ? WITH_CHIPS : PLAIN} components={components}>
       {children}
     </ReactMarkdown>
-    {citations?.length && complete ? <ChipSources citations={citations} language={language} /> : null}
-    </>
+  );
+  if (!citations) return markdown;
+  return (
+    <ChipsOfAnswer citations={citations} language={language}>
+      {markdown}
+      {citations.length && complete ? <ChipSources citations={citations} language={language} /> : null}
+    </ChipsOfAnswer>
   );
 }

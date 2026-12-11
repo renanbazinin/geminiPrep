@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Evidence, NumberRange, ToolOutcome, UsageTotals } from "llm-large-files";
+import type { Evidence, NoticeCode, NumberRange, ToolOutcome, UsageTotals } from "llm-large-files";
 import type { LargeFilesEvent, LargeFilesToolCall } from "../../shared/contracts";
 
 /** What a message gathers from the `largeFiles` events of its answer. */
@@ -17,6 +17,12 @@ function withCall(run: LargeFilesRun, callId: string, change: (call: LargeFilesT
   if (!run.calls.some((call) => call.callId === callId)) return run;
   return { ...run, calls: run.calls.map((call) => (call.callId === callId ? change(call) : call)) };
 }
+
+/**
+ * Notices that are not shown as a note: "remark" says that words before a tool call were a remark
+ * (they are on screen already), and "citations_only" that an answer was only citations.
+ */
+const NOT_A_NOTE: ReadonlySet<NoticeCode> = new Set(["remark", "citations_only"]);
 
 /**
  * Adds one event of the large-file library to what a message shows: its tool calls by `callId`,
@@ -57,7 +63,9 @@ export function applyLargeFilesEvent(run: LargeFilesRun, event: LargeFilesEvent)
         ...(event.evidence ? { evidence: event.evidence } : {}),
       }));
     case "notice":
-      return event.display === "none" && !run.notes.includes(event.message) ? { ...run, notes: [...run.notes, event.message] } : run;
+      // A note is what the user needs to know about the answer: a limit reached, no room, a refused
+      // prompt, an answer cut. Two notices say how the text itself was shown, and are no note.
+      return event.display === "none" && !NOT_A_NOTE.has(event.code) && !run.notes.includes(event.message) ? { ...run, notes: [...run.notes, event.message] } : run;
     case "run.finish":
       return { ...run, usage: event.result.usage };
     case "run.error": {

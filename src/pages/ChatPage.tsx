@@ -39,6 +39,7 @@ import { IMAGE_MODEL_ID, IMAGE_MODEL_REGION, contentWithPresentationNotes } from
 import { compactDebugValue } from "../../shared/debug";
 import { EMPTY_LARGE_FILES_RUN, LargeFilesActivity, applyLargeFilesEvent } from "../components/LargeFilesActivity";
 import { MarkdownMessage } from "../components/MarkdownMessage";
+import { answerForHistory, chipLanguage, textToCopy } from "../lib/chips";
 import { MessageDebugBubble } from "../components/MessageDebugBubble";
 import { PresentationCards } from "../components/PresentationCards";
 import { useApp } from "../contexts/AppContext";
@@ -113,11 +114,13 @@ async function messageHistory(messages: ChatMessage[]): Promise<ChatStreamReques
           ? await Promise.all(message.generatedImages.map(generatedImageToRequestPart))
           : []),
       ];
+      // An answer about files goes without the tokens of its chips, and with the model's own text beside it.
+      const answer = answerForHistory(message);
       return {
         role: message.role,
         // A plan or deck made in this turn goes along as a note, so the model has its id later.
-        content: contentWithPresentationNotes(message.content, message.presentations),
-        ...(message.role === "assistant" && message.modelText ? { modelText: contentWithPresentationNotes(message.modelText, message.presentations) } : {}),
+        content: contentWithPresentationNotes(answer.content, message.presentations),
+        ...(answer.modelText ? { modelText: contentWithPresentationNotes(answer.modelText, message.presentations) } : {}),
         ...(files.length ? { files } : {}),
       };
     }));
@@ -363,7 +366,8 @@ function MessageActions({
 }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
-    await navigator.clipboard.writeText(message.content);
+    // A chip is copied as its source in words, "(app.log, line 250)": a token means nothing outside this page.
+    await navigator.clipboard.writeText(message.citations ? textToCopy(message.content, message.citations, chipLanguage(message.content)) : message.content);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   }
@@ -541,6 +545,8 @@ export function ChatPage() {
     let largeFiles = EMPTY_LARGE_FILES_RUN;
     // The chips of the answer so far: each `citation` event, then all of them with the result.
     let citations: AnswerChip[] = [];
+    // Whether the message is marked as an answer about files: one whose text may hold tokens.
+    let aboutFiles = false;
     const sources: NonNullable<ChatMessage["sources"]> = [];
     const searchSuggestions: string[] = [];
     let generatedImages: ChatGeneratedImage[] = [];
@@ -593,8 +599,12 @@ export function ChatPage() {
             chips = { citations };
           } else if (event.type === "run.finish") {
             if (event.result.anchors) citations = citationsOf(event.result);
-            chips = { ...(citations.length ? { citations } : {}), ...(event.result.modelText ? { modelText: event.result.modelText } : {}) };
+            chips = { citations, ...(event.result.modelText ? { modelText: event.result.modelText } : {}) };
+          } else if (!aboutFiles) {
+            // The first event of the library: from here on a token in the text is a chip, with or without its card yet.
+            chips = { citations };
           }
+          aboutFiles = true;
           updateDebug({
             ...debug,
             response: { ...debug.response, events: withLargeFilesEvent(debug.response.events ?? [], event) },
@@ -1014,7 +1024,7 @@ export function ChatPage() {
                             complete={message.status !== "streaming"}
                             wrapAsMermaid={message.tool === "graph"}
                             citations={message.citations}
-                            language={directionFor(message.content) === "rtl" ? "he" : "en"}
+                            language={chipLanguage(message.content)}
                           >
                             {message.content}
                           </MarkdownMessage>

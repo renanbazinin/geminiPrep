@@ -290,7 +290,11 @@ export type ChatMessage = {
   largeFileUsage?: UsageTotals;
   /** Plans and decks the presentation tools made in this turn. */
   presentations?: ChatPresentationCard[];
-  /** The chips of an answer about files: `content` holds a token, ⟦1⟧, where each one goes. */
+  /**
+   * The chips of an answer about files: `content` holds a token, ⟦1⟧, where each one goes. It is
+   * there, even empty, on every answer the large-file library wrote, and on no other: only in such
+   * an answer is a token a chip, and not text of the answer.
+   */
   citations?: AnswerChip[];
   /** The answer as the model wrote it, with its citation marks: what goes back to the model. */
   modelText?: string;

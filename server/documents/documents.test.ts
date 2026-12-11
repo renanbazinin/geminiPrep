@@ -940,3 +940,139 @@ describe("kept PDFs without a document", () => {
     expect(await removeOrphanOriginals(path.join(directory, "missing"), now)).toBe(0);
   });
 });
+
+describe("chips of an answer about files (npm engine)", () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  const WRITTEN = "There were 20 deadlocks, the first at tx 250 [[app.log:L250]].";
+  const SHOWN = "There were 20 deadlocks, the first at tx 250⟦1⟧.";
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "test-key";
+  });
+  afterEach(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+
+  async function largeLog(options = { budget: { inlineTokens: 1_000 } }) {
+    const largeFiles = ENGINES[0].create(options);
+    const meta = await largeFiles.files.ingest({ name: "app.log", bytes: new TextEncoder().encode(log(5_000)) });
+    return { largeFiles, meta };
+  }
+
+  /** Gemini as the app reaches it: it searches once, then answers with `closing`. Every request body is kept in `bodies`. */
+  function gemini(bodies, documentId: string, closing: string) {
+    return vi.fn(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      const searched = body.contents.some((content) => content.parts.some((part) => part.functionResponse));
+      const parts = searched || !body.tools
+        ? [{ text: closing }]
+        : [{ functionCall: { name: "search_document", args: { document_id: documentId, query: "deadlock", mode: "exact" } }, thoughtSignature: "sig-1" }];
+      return sse([{ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] }]);
+    });
+  }
+
+  /** A second question in a chat whose first answer the page drew with a chip. */
+  const followUp = (documentId: string, answer) => chatBody(documentId, { messages: [
+    { role: "user", content: "How many deadlocks happened?", files: [{ kind: "document", name: "app.log", mimeType: "text/plain", documentId }] },
+    { role: "assistant", ...answer },
+    { role: "user", content: "And the last one?" },
+  ] });
+  const modelTurns = (body) => body.contents.filter((content) => content.role === "model" && content.parts.some((part) => part.text)).map(turnText);
+
+  it("sends a token where the model wrote a citation mark, the chip with it, and the model's own text for the history", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const response = await request(createApp({ fetchImpl: gemini([], meta.id, WRITTEN), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id));
+
+    expect(response.status).toBe(200);
+    const streamed = events(response.text);
+    expect(streamed.filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe(SHOWN);
+    const typed = streamed.filter((event) => event.event === "largeFiles").map((event) => event.data);
+    // The chip comes as the answer streams: its number, and what it opens.
+    const citations = typed.filter((event) => event.type === "citation");
+    expect(citations).toHaveLength(1);
+    expect(citations[0].anchor).toMatchObject({ label: 1, status: "resolved" });
+    expect(citations[0].sources).toHaveLength(1);
+    expect(citations[0].sources[0]).toMatchObject({ documentId: meta.id, name: "app.log", from: 250, to: 250, lines: [250, 250] });
+    // No text of the file goes with a chip: the card asks the preview route for its lines.
+    expect(citations[0].sources[0]).not.toHaveProperty("quote");
+    const finish = typed.at(-1).result;
+    expect(Object.keys(finish).sort()).toEqual(["anchors", "answered", "evidence", "finishReason", "modelText", "sources", "steps", "turns", "usage"]);
+    expect(finish.anchors).toHaveLength(1);
+    expect(finish.sources[0]).toMatchObject({ documentId: meta.id, from: 250, to: 250 });
+    expect(finish.sources[0]).not.toHaveProperty("quote");
+    expect(finish.modelText).toBe(WRITTEN);
+    expect(JSON.stringify(typed)).not.toContain("deadlock detected");
+  });
+
+  it("gives the tool loop an earlier answer as the model wrote it, not as the page showed it", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const bodies = [];
+    const response = await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000 [[app.log:L5000]]."), largeFiles }))
+      .post("/api/chat/stream")
+      .send(followUp(meta.id, { content: SHOWN, modelText: WRITTEN }));
+
+    expect(response.status).toBe(200);
+    expect(bodies.length).toBeGreaterThan(0);
+    // In every request of the question: the marks, which the model goes on writing, and no token.
+    for (const body of bodies) {
+      expect(modelTurns(body)[0]).toBe(WRITTEN);
+      expect(JSON.stringify(body)).not.toContain("⟦");
+    }
+    expect(turnText(bodies[0].contents.at(-1))).toContain("And the last one?");
+  });
+
+  it("gives it an answer that has no text of the model's own, a stopped one, as the page sent it", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const bodies = [];
+    await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000."), largeFiles }))
+      .post("/api/chat/stream")
+      .send(followUp(meta.id, { content: "There were 20 deadlocks, the first at tx 250 and the" }));
+    expect(modelTurns(bodies[0])[0]).toBe("There were 20 deadlocks, the first at tx 250 and the");
+  });
+
+  it("gives a path that reads no citation marks the answer's text, never the model's own", async () => {
+    // The file fits, so the normal chat answers: a mark in the history would come back as text on screen.
+    const { largeFiles, meta } = await largeLog({});
+    const bodies = [];
+    const answer = { content: "There were 20 deadlocks, the first at tx 250.", modelText: WRITTEN };
+    const response = await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000."), largeFiles }))
+      .post("/api/chat/stream")
+      .send({ ...followUp(meta.id, answer), tool: "graph" });
+
+    expect(response.status).toBe(200);
+    expect(bodies[0].tools?.[0]?.functionDeclarations?.some((tool) => tool.name === "search_document") ?? false).toBe(false);
+    expect(modelTurns(bodies[0])).toEqual([answer.content]);
+    expect(JSON.stringify(bodies[0])).not.toContain("[[app.log");
+  });
+
+  it("keeps the model's own text of an answer through validation, and counts it in the history's size", () => {
+    const catalogs = { vertexModels: resolveVertexChatModels(), geminiModels: resolveGeminiChatModels(), regions: resolveProbeRegions() };
+    const id = `doc_${"a".repeat(32)}`;
+    const valid = validateChatRequest(followUp(id, { content: SHOWN, modelText: WRITTEN }), catalogs);
+    expect(valid.messages[1]).toEqual({ role: "assistant", content: SHOWN, modelText: WRITTEN });
+    // Only an answer has one, and only as text.
+    const onUser = followUp(id, { content: SHOWN });
+    onUser.messages[2].modelText = "not an answer";
+    expect(validateChatRequest(onUser, catalogs).messages[2]).toEqual({ role: "user", content: "And the last one?" });
+    expect(validateChatRequest(followUp(id, { content: SHOWN, modelText: "" }), catalogs).messages[1]).toEqual({ role: "assistant", content: SHOWN });
+    expect(() => validateChatRequest(followUp(id, { content: SHOWN, modelText: { text: WRITTEN } }), catalogs)).toThrow(/messages\[1\]\.modelText must be text/);
+    expect(() => validateChatRequest(followUp(id, { content: SHOWN, modelText: "x".repeat(1_000_000) }), catalogs)).toThrow(/Conversation history cannot exceed/);
+  });
+
+  it("serves the lines a chip's card shows, behind the password like every other route of a document", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const app = createApp({ largeFiles });
+    const lines = await request(app).get(`/api/documents/${meta.id}/lines?from=250&to=250`);
+    expect(lines.status).toBe(200);
+    expect(lines.body.lines).toEqual([{ n: 250, text: "2026-05-01 12:00:00 ERROR db: deadlock detected on table orders (tx 250)" }]);
+    expect(lines.headers["cache-control"]).toContain("no-store");
+    expect((await request(app).get(`/api/documents/${meta.id}/lines?from=0&to=3`)).status).toBe(400);
+    expect((await request(app).get(`/api/documents/doc_${"f".repeat(32)}/lines?from=1&to=1`)).status).toBe(404);
+    // With a password set, a caller who has not signed in gets none of it.
+    const locked = createApp({ largeFiles, password: "open sesame" });
+    const refused = await request(locked).get(`/api/documents/${meta.id}/lines?from=250&to=250`);
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(refused.body)).not.toContain("deadlock");
+  });
+});

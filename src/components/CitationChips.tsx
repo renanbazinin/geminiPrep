@@ -1,11 +1,10 @@
 // The chips of an answer about files: a numbered chip where each citation stood, a card with the
 // file, the place and the cited lines, and the list of sources under the answer. The work between
 // the library's result and these elements is `llm-large-files/client`'s (0.99.19).
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { fetchSourceLines, sourceCard, sourcesList, tokenPieces, type CitedSource, type SourceLines } from "llm-large-files/client";
 import type { AnswerChip, PageSource } from "../../shared/contracts";
-
-export type ChipLanguage = "he" | "en";
+import type { ChipLanguage } from "../lib/chips";
 
 /** Where the server mounts the preview route for a document (server/documents/routes.ts). */
 const linesUrl = (documentId: string) => `/api/documents/${encodeURIComponent(documentId)}/lines`;
@@ -19,11 +18,12 @@ type HastNode = { type: string; value?: string; tagName?: string; properties?: R
 
 /**
  * A rehype plugin: each ⟦n⟧ of the rendered text becomes a <cite-chip label="n"> element. It runs
- * after the sanitizer, which would remove the element.
+ * after the sanitizer, which would remove the element. Code is left as it is: the library writes
+ * no token there, so one that stands in code is the code's own text.
  */
 export function chipElements() {
   const visit = (node: HastNode): void => {
-    if (!Array.isArray(node.children)) return;
+    if (!Array.isArray(node.children) || node.tagName === "code" || node.tagName === "pre") return;
     node.children = node.children.flatMap((child): HastNode[] => {
       if (child.type === "element") visit(child);
       if (child.type !== "text") return [child];
@@ -65,24 +65,58 @@ function SourceView({ source, language }: { source: PageSource; language: ChipLa
   );
 }
 
-/** A chip: its number, and a card with each source it opens, on hover, focus or tap. */
+/**
+ * A chip: its number, and a card with each source it opens. The card is open while the pointer is
+ * over the chip or the card, and a click, a tap or the keyboard pins it open: a click comes after
+ * the pointer has entered, so it must never close a card that the pointer opened. A second click,
+ * Escape, or leaving the chip with the keyboard takes the pin off.
+ */
 export function Chip({ label, citation, language }: { label: number; citation: AnswerChip | undefined; language: ChipLanguage }) {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
   // The side the card opens to: away from the nearer edge of the window, so it is never cut.
-  const [open, setOpen] = useState<false | "left" | "right">(false);
+  const [side, setSide] = useState<"left" | "right">("left");
   const sideOf = (element: HTMLElement) => (element.getBoundingClientRect().left > window.innerWidth / 2 ? "right" : "left");
   const names = citation?.sources.map((source) => sourceCard(source, language).label).filter(Boolean).join("; ");
+  const open = hovered || pinned;
   return (
-    <span className="chip-wrap" onMouseEnter={(event) => setOpen(sideOf(event.currentTarget))} onMouseLeave={() => setOpen(false)}>
-      <button type="button" className="chip" aria-expanded={open !== false} aria-label={`${WORDS[language].sources}: ${names || label}`} onClick={(event) => { const side = sideOf(event.currentTarget); setOpen((was) => (was ? false : side)); }} onBlur={() => setOpen(false)}>
+    <span className="chip-wrap" onMouseEnter={(event) => { setSide(sideOf(event.currentTarget)); setHovered(true); }} onMouseLeave={() => setHovered(false)}>
+      <button
+        type="button"
+        className="chip"
+        aria-expanded={open}
+        aria-label={`${WORDS[language].sources}: ${names || label}`}
+        onClick={(event) => { setSide(sideOf(event.currentTarget)); setPinned((was) => !was); }}
+        onKeyDown={(event) => { if (event.key === "Escape") { setPinned(false); setHovered(false); } }}
+        onBlur={() => setPinned(false)}
+      >
         <bdi>{label}</bdi>
       </button>
       {open && citation ? (
-        <span className={`chip-card chip-card-${open}`} role="tooltip">
+        <span className={`chip-card chip-card-${side}`} role="tooltip">
           {citation.sources.map((source) => <SourceView key={source.key} source={source} language={language} />)}
         </span>
       ) : null}
     </span>
   );
+}
+
+const ChipsContext = createContext<{ byLabel: ReadonlyMap<number, AnswerChip>; language: ChipLanguage }>({ byLabel: new Map(), language: "en" });
+
+/** Gives the chips of one answer to every `TokenChip` drawn inside it. */
+export function ChipsOfAnswer({ citations, language, children }: { citations: readonly AnswerChip[]; language: ChipLanguage; children: ReactNode }) {
+  const value = useMemo(() => ({ byLabel: new Map(citations.map((citation) => [citation.anchor.label, citation])), language }), [citations, language]);
+  return <ChipsContext.Provider value={value}>{children}</ChipsContext.Provider>;
+}
+
+/**
+ * What the Markdown renderer draws for a <cite-chip> element. It is one component for every
+ * render, and reads the chips from the answer around it: a renderer made anew when a citation
+ * arrives would be a new component, and React would close every open card of the answer.
+ */
+export function TokenChip({ label }: { label?: number | string }) {
+  const { byLabel, language } = useContext(ChipsContext);
+  return <Chip label={Number(label)} citation={byLabel.get(Number(label))} language={language} />;
 }
 
 /** The list under the answer: each file once, with its places and the chips that open each. */
@@ -94,14 +128,15 @@ export function ChipSources({ citations, language }: { citations: readonly Answe
     <details className="chip-sources">
       <summary>{words.sources} ({files.length})</summary>
       <ul>
-        {files.map((file) => (
-          <li key={file.documentId ?? "?"}>
+        {files.map((file, index) => (
+          <li key={file.documentId ?? `?${index}`}>
             <strong dir="auto">{file.title || words.file}</strong>
             {file.removed ? <em> {words.removed}</em> : null}
             <ul>
               {file.places.map((place) => (
                 <li key={place.source.key}>
-                  <bdi className="chip chip-static">{place.labels.join(", ")}</bdi> <span dir="auto">{place.card.place || words.wholeFile}</span>
+                  {/* A place the library has no words for is left out: only a citation of the file itself is "the whole file". */}
+                  <bdi className="chip chip-static">{place.labels.join(", ")}</bdi> <span dir="auto">{place.card.place || (place.source.whole ? words.wholeFile : "")}</span>
                 </li>
               ))}
             </ul>
