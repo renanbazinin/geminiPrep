@@ -83,6 +83,17 @@ describe("large-file events", () => {
     expect(failed.calls[1].outcome).toBe("error");
   });
 
+  it("keeps the notices about how the text was shown out of the notes", () => {
+    // Since llm-large-files 0.99.17 a few words before a tool call come with a notice: it is no note for the user.
+    const remark = stamp({ type: "notice", code: "remark", message: "The model wrote this before it called a tool: it is a remark, not the answer.", display: "none" });
+    const onlyCitations = stamp({ type: "notice", code: "citations_only", message: "The answer was only citations.", display: "none" });
+    expect(applyLargeFilesEvent(EMPTY_LARGE_FILES_RUN, remark)).toBe(EMPTY_LARGE_FILES_RUN);
+    expect(applyLargeFilesEvent(EMPTY_LARGE_FILES_RUN, onlyCitations)).toBe(EMPTY_LARGE_FILES_RUN);
+    // A limit reached, an answer cut: still notes.
+    const cut = stamp({ type: "notice", code: "answer_cut", message: "The answer was cut at the model's output limit.", display: "none" });
+    expect(applyLargeFilesEvent(EMPTY_LARGE_FILES_RUN, cut).notes).toEqual(["The answer was cut at the model's output limit."]);
+  });
+
   it("returns the same object for events that change nothing", () => {
     const run = runOf(question);
     expect(applyLargeFilesEvent(run, stamp({ type: "notice", code: "writing_answer", message: "Writing the answer…", display: "activity" }))).toBe(run);

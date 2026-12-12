@@ -9,7 +9,7 @@ import { ConfigProvider } from "../contexts/ConfigContext";
 import { FALLBACK_SETTINGS } from "../lib/storage";
 import { ChatPage } from "./ChatPage";
 
-vi.mock("../components/MarkdownMessage", () => ({ MarkdownMessage: ({ children }: { children: string }) => <p>{children}</p> }));
+vi.mock("../components/MarkdownMessage", () => ({ MarkdownMessage: ({ children, language }: { children: string; language?: string }) => <p data-language={language}>{children}</p> }));
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 it.each(["gemini", "vertex"] as const)("%s continues after reload, retries, recovers a rejected ID once, and persists the replacement", async (provider) => {
@@ -148,6 +148,8 @@ it("sends the user's lower token threshold and shows the large-file tool calls, 
   const stored = JSON.parse(localStorage.getItem("gemini-prep:conversations:v1")!) as Array<{ messages: ChatMessage[] }>;
   const answer = stored.flatMap((conversation) => conversation.messages).at(-1)!;
   expect(answer).toMatchObject({ steps: ["Read all of app.log — 2 parts read"], largeFileUsage: usage });
+  // An answer of the large-file library is marked as one, also when it has no chip.
+  expect(answer.citations).toEqual([]);
   expect(answer.largeFileCalls).toHaveLength(1);
   // The debug trace keeps the library's events, with only the latest progress of a call.
   const types = answer.debug!.response.events!.flatMap((entry) => (entry.event === "largeFiles" ? [entry.data.type] : []));
@@ -278,3 +280,182 @@ it("counts toward the 20 MB kept in this browser only the files that stay here, 
   expect(within(pending()).getByRole("button", { name: "Remove report.txt" })).toBeInTheDocument();
   await waitFor(() => expect(stored.size).toBe(1));
 }, 30_000);
+
+it("sends an answer about files back without the tokens of its chips, with the model's own text, and copies its chips in words", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  localStorage.setItem("gemini-prep:settings:v1", JSON.stringify({ ...FALLBACK_SETTINGS, provider: "gemini", geminiApi: "generateContent" }));
+  const event = (data: Record<string, unknown>, seq: number) => `event: largeFiles\ndata: ${JSON.stringify({ ...data, seq, runId: "run_1", time: seq })}\n\n`;
+  const usage = { requests: 2, inputTokens: 900, cachedInputTokens: 0, outputTokens: 40, thoughtTokens: 0, byModel: {} };
+  const anchor = { at: 22, requestId: "req_2", sources: ["doc_1:250-250"], status: "resolved", label: 1, kind: "removed" };
+  const source = { key: "doc_1:250-250", documentId: "doc_1", name: "app.log", version: "v1", textVersion: 1, from: 250, to: 250, form: "line",
+    lines: [250, 250], locators: [{ kind: "line", line: 250 }], basis: "text", shown: true, seen: "shown" };
+  const written = "The first was at tx 250 [[app.log:L250]].";
+  const calls: ChatStreamRequest[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/config") return new Response(JSON.stringify(largeFilesConfig()));
+    calls.push(JSON.parse(String(init?.body)) as ChatStreamRequest);
+    if (calls.length > 1) return new Response("event: delta\ndata: {\"text\":\"At tx 5000.\"}\n\nevent: done\ndata: {}\n\n");
+    return new Response([
+      event({ type: "run.start", models: { answer: "gemini-3.8-flash" }, documentIds: ["doc_1"] }, 1),
+      "event: delta\ndata: {\"text\":\"The first was at tx 250⟦1⟧.\"}\n\n",
+      event({ type: "citation", anchor, sources: [source] }, 2),
+      event({ type: "run.finish", result: { answered: true, finishReason: "STOP", steps: [], evidence: [], turns: 2, usage, anchors: [anchor], sources: [source], modelText: written } }, 3),
+      "event: done\ndata: {\"finishReason\":\"STOP\"}\n\n",
+    ].join(""));
+  }));
+  const copied: string[] = [];
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => { copied.push(text); } } });
+  mountChat();
+  const ask = async (text: string) => {
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: text } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  };
+  await ask("When was the first deadlock?");
+  // On screen the answer keeps its token: the chip stands there.
+  await screen.findByText("The first was at tx 250⟦1⟧.");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop generating" })).not.toBeInTheDocument());
+
+  fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
+  await waitFor(() => expect(copied).toEqual(["The first was at tx 250 (app.log, line 250)."]));
+
+  await ask("And the last one?");
+  await screen.findByText("At tx 5000.");
+  expect(calls[1].messages).toEqual([
+    { role: "user", content: "When was the first deadlock?" },
+    { role: "assistant", content: "The first was at tx 250.", modelText: written },
+    { role: "user", content: "And the last one?" },
+  ]);
+  expect(JSON.stringify(calls[1])).not.toContain("⟦");
+  // The page says that it draws chips: only then does the server send tokens.
+  expect(calls.map((call) => call.citationChips)).toEqual([true, true]);
+});
+
+/** A chat page whose answers come from `answers`, one a question: an SSE text, or a function of the request for a stream that stays open. */
+function chatWith(answers: Array<string | ((init?: RequestInit) => Response)>) {
+  Element.prototype.scrollIntoView = vi.fn();
+  localStorage.setItem("gemini-prep:settings:v1", JSON.stringify({ ...FALLBACK_SETTINGS, provider: "gemini", geminiApi: "generateContent" }));
+  const calls: ChatStreamRequest[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/config") return new Response(JSON.stringify(largeFilesConfig()));
+    calls.push(JSON.parse(String(init?.body)) as ChatStreamRequest);
+    const answer = answers[calls.length - 1];
+    return typeof answer === "function" ? answer(init) : new Response(answer);
+  }));
+  const copied: string[] = [];
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => { copied.push(text); } } });
+  mountChat();
+  const ask = async (text: string) => {
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: text } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  };
+  const idle = () => waitFor(() => expect(screen.queryByRole("button", { name: "Stop generating" })).not.toBeInTheDocument());
+  const stored = () => (JSON.parse(localStorage.getItem("gemini-prep:conversations:v1")!) as Array<{ messages: ChatMessage[] }>)[0].messages;
+  return { calls, copied, ask, idle, stored };
+}
+const libraryEvent = (data: Record<string, unknown>, seq: number) => `event: largeFiles\ndata: ${JSON.stringify({ ...data, seq, runId: "run_1", time: seq })}\n\n`;
+const delta = (text: string) => `event: delta\ndata: ${JSON.stringify({ text })}\n\n`;
+const DONE = "event: done\ndata: {\"finishReason\":\"STOP\"}\n\n";
+const PLAIN = `${delta("At tx 5000.")}event: done\ndata: {}\n\n`;
+const RUN_START = libraryEvent({ type: "run.start", models: { answer: "gemini-3.8-flash" }, documentIds: ["doc_1"] }, 1);
+const chipAnchor = { at: 22, requestId: "req_2", sources: ["doc_1:250-250"], status: "resolved", label: 1, kind: "removed" };
+const chipSource = { key: "doc_1:250-250", documentId: "doc_1", name: "app.log", version: "v1", textVersion: 1, from: 250, to: 250, form: "line",
+  lines: [250, 250], locators: [{ kind: "line", line: 250 }], basis: "text", shown: true, seen: "shown" };
+const finish = (modelText: string) => libraryEvent({ type: "run.finish", result: { answered: true, finishReason: "STOP", steps: [], evidence: [], turns: 2,
+  usage: { requests: 2, inputTokens: 900, cachedInputTokens: 0, outputTokens: 40, thoughtTokens: 0, byModel: {} }, anchors: [chipAnchor], sources: [chipSource], modelText } }, 3);
+/** A stream that sends `head` and then stays open until the page stops it. */
+const hanging = (head: string) => (init?: RequestInit) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+  controller.enqueue(new TextEncoder().encode(head));
+  init?.signal?.addEventListener("abort", () => controller.error(new DOMException("stopped", "AbortError")));
+} }), { headers: { "Content-Type": "text/event-stream" } });
+
+it("marks an answer as one about files at the library's first event, so one that is stopped goes on without its tokens", async () => {
+  // Stopped between a token and the citation event of its chip; then stopped when a token was all that had come.
+  const chat = chatWith([hanging(RUN_START + delta("The first was at tx 250⟦1⟧ and the")), PLAIN, hanging(RUN_START + delta("⟦1⟧")), PLAIN]);
+  await chat.ask("When was the first deadlock?");
+  await screen.findByText("The first was at tx 250⟦1⟧ and the");
+  fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+  await chat.idle();
+  // The page stores a conversation in an effect, a moment after the Stop button has left.
+  await waitFor(() => expect(chat.stored().at(-1)).toMatchObject({ status: "stopped", content: "The first was at tx 250⟦1⟧ and the", citations: [] }));
+  await chat.ask("And the last one?");
+  await screen.findByText("At tx 5000.");
+  await chat.idle();
+  expect(chat.calls[1].messages).toEqual([
+    { role: "user", content: "When was the first deadlock?" },
+    { role: "assistant", content: "The first was at tx 250 and the" },
+    { role: "user", content: "And the last one?" },
+  ]);
+
+  await chat.ask("Which line?");
+  await screen.findByText("⟦1⟧");
+  fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+  await chat.idle();
+  await waitFor(() => expect(chat.stored().at(-1)).toMatchObject({ status: "stopped", content: "⟦1⟧", citations: [] }));
+  await chat.ask("Once more: which line?");
+  await chat.idle();
+  // The answer that was only a token, with no chip known, has nothing to say: it is left out.
+  expect(chat.calls[3].messages.slice(-3)).toEqual([
+    { role: "assistant", content: "At tx 5000." },
+    { role: "user", content: "Which line?" },
+    { role: "user", content: "Once more: which line?" },
+  ]);
+  expect(JSON.stringify(chat.calls)).not.toContain("⟦");
+});
+
+it("goes on after an answer that was only chips: it is sent as its sources in words, with the model's own text", async () => {
+  const chat = chatWith([RUN_START + delta("⟦1⟧") + libraryEvent({ type: "citation", anchor: chipAnchor, sources: [chipSource] }, 2) + finish("[[app.log:L250]]") + DONE, PLAIN]);
+  await chat.ask("Which line holds the first deadlock?");
+  await screen.findByText("⟦1⟧");
+  await chat.idle();
+  await chat.ask("And the last one?");
+  await screen.findByText("At tx 5000.");
+  expect(chat.calls[1].messages).toEqual([
+    { role: "user", content: "Which line holds the first deadlock?" },
+    { role: "assistant", content: "(app.log, line 250)", modelText: "[[app.log:L250]]" },
+    { role: "user", content: "And the last one?" },
+  ]);
+});
+
+it("words the cards and the copied sources in Hebrew for an answer with Hebrew letters, and in English for any other", async () => {
+  const answer = (text: string, written: string) => RUN_START + delta(text) + libraryEvent({ type: "citation", anchor: chipAnchor, sources: [chipSource] }, 2) + finish(written) + DONE;
+  const chat = chatWith([answer("הראשון היה ב-250⟦1⟧.", "הראשון היה ב-250 [[app.log:L250]]."), answer("الأول كان عند 250⟦1⟧.", "الأول كان عند 250 [[app.log:L250]].")]);
+  await chat.ask("מתי היה הראשון?");
+  expect(await screen.findByText("הראשון היה ב-250⟦1⟧.")).toHaveAttribute("data-language", "he");
+  await chat.idle();
+  await chat.ask("متى كان الأول؟");
+  // Arabic is written from the right too, and the cards have no Arabic words: English.
+  expect(await screen.findByText("الأول كان عند 250⟦1⟧.")).toHaveAttribute("data-language", "en");
+  await chat.idle();
+  for (const button of screen.getAllByRole("button", { name: "Copy response" })) fireEvent.click(button);
+  await waitFor(() => expect(chat.copied).toEqual(["הראשון היה ב-250 (app.log, שורה 250).", "الأول كان عند 250 (app.log, line 250)."]));
+});
+
+it("sends an answer that a reload cut, which the page stored as it streamed, without its tokens", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  localStorage.setItem("gemini-prep:settings:v1", JSON.stringify({ ...FALLBACK_SETTINGS, provider: "gemini", geminiApi: "generateContent" }));
+  // As the page stored it while the answer streamed: a token whose citation event had not come yet.
+  const at = new Date().toISOString();
+  localStorage.setItem("gemini-prep:conversations:v1", JSON.stringify([{ id: "c1", title: "Deadlocks", createdAt: at, updatedAt: at, messages: [
+    { id: "m1", role: "user", content: "When was the first deadlock?", createdAt: at, status: "complete" },
+    { id: "m2", role: "assistant", content: "The first was at tx 250⟦1⟧ and the", createdAt: at, status: "streaming", citations: [] },
+  ] }]));
+  const calls: ChatStreamRequest[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/config") return new Response(JSON.stringify(largeFilesConfig()));
+    calls.push(JSON.parse(String(init?.body)) as ChatStreamRequest);
+    return new Response("event: delta\ndata: {\"text\":\"At tx 5000.\"}\n\nevent: done\ndata: {}\n\n");
+  }));
+  mountChat();
+  await screen.findByText("The first was at tx 250⟦1⟧ and the");
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "And the last one?" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("At tx 5000.");
+  expect(calls[0].messages).toEqual([
+    { role: "user", content: "When was the first deadlock?" },
+    { role: "assistant", content: "The first was at tx 250 and the" },
+    { role: "user", content: "And the last one?" },
+  ]);
+});

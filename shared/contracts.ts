@@ -1,4 +1,4 @@
-import type { AskEvent, EventResult, Evidence, ToolOutcome, UsageTotals } from "llm-large-files";
+import type { AskEvent, CitationAnchor, CitedSource, EventResult, Evidence, ToolOutcome, UsageTotals } from "llm-large-files";
 export type ProviderId = "vertex" | "gemini";
 export type MessageRole = "user" | "assistant";
 export type MessageStatus = "streaming" | "complete" | "stopped" | "error";
@@ -169,8 +169,21 @@ export type LargeFilesEvent =
   | (Omit<Extract<AskEvent, { type: "run.finish" }>, "result"> & { result: LargeFilesFinish })
   | (Omit<Extract<AskEvent, { type: "run.error" }>, "partial"> & { partial?: Pick<EventResult, "steps" | "evidence" | "usage"> });
 
-/** What `run.finish` carries to the page. */
-export type LargeFilesFinish = Pick<EventResult, "answered" | "finishReason" | "blockReason" | "steps" | "evidence" | "turns" | "usage">;
+/**
+ * What `run.finish` carries to the page. The chips of the answer and what they open (`anchors`,
+ * `sources` without their quotes), and the answer as the model wrote it (`modelText`), which the
+ * page sends back as the assistant turn of later questions.
+ */
+export type LargeFilesFinish = Pick<EventResult, "answered" | "finishReason" | "blockReason" | "steps" | "evidence" | "turns" | "usage"> & {
+  anchors?: CitationAnchor[];
+  sources?: PageSource[];
+  modelText?: string;
+};
+
+/** A source of a chip as the page gets it: without its quote, which stays on the server. */
+export type PageSource = Omit<CitedSource, "quote">;
+/** A chip of an answer: where it goes in the text, and the sources it opens. */
+export type AnswerChip = { anchor: CitationAnchor; sources: PageSource[] };
 
 /** A tool call of the large-file library, as a message keeps it. */
 export type LargeFilesToolCall = {
@@ -255,6 +268,8 @@ export type ChatPresentationCard = {
 export type ChatStreamRequestMessage = {
   role: MessageRole;
   content: string;
+  /** An answer about files as the model wrote it, with its citation marks: sent to the model in place of `content`. */
+  modelText?: string;
   files?: ChatRequestFilePart[];
 };
 
@@ -275,6 +290,14 @@ export type ChatMessage = {
   largeFileUsage?: UsageTotals;
   /** Plans and decks the presentation tools made in this turn. */
   presentations?: ChatPresentationCard[];
+  /**
+   * The chips of an answer about files: `content` holds a token, ⟦1⟧, where each one goes. It is
+   * there, even empty, on every answer the large-file library wrote, and on no other: only in such
+   * an answer is a token a chip, and not text of the answer.
+   */
+  citations?: AnswerChip[];
+  /** The answer as the model wrote it, with its citation marks: what goes back to the model. */
+  modelText?: string;
   id: string;
   role: MessageRole;
   content: string;
@@ -424,6 +447,13 @@ export type ChatStreamRequest = {
    * (Settings → Large files). The server plans with it (npm engine); above it, files are searched.
    */
   largeFilesInlineTokens?: number;
+  /**
+   * The page draws citation chips: an answer about files comes with a token, ⟦1⟧, where each
+   * citation stood, and with `citation` events. Without it the citations are in words in the
+   * text, "(app.log L250)", as a page that knows no chips shows them (a tab that was opened before
+   * the server learned to send tokens, say).
+   */
+  citationChips?: boolean;
   messages: ChatStreamRequestMessage[];
 };
 

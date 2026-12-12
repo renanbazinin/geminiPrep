@@ -44,6 +44,15 @@ export function withoutDocuments(request: ChatStreamRequest): ChatStreamRequest 
   };
 }
 
+/**
+ * The history as the model reads it: an earlier answer about files goes back as the model wrote it
+ * (`modelText`, with its citation marks), not as the page showed it (with tokens where its chips
+ * stand). A model that reads its own answers without their marks stops writing marks.
+ */
+export function withModelText(request: ChatStreamRequest): ChatStreamRequest {
+  return { ...request, messages: request.messages.map(({ modelText, ...message }) => (message.role === "assistant" && typeof modelText === "string" && modelText ? { ...message, content: modelText } : message)) };
+}
+
 /** How often a quiet stream gets a comment, so that a proxy does not close it during a long whole-file read. */
 const KEEP_ALIVE_MS = 15_000;
 
@@ -59,7 +68,7 @@ export function largeFilesEventOf(event: AskEvent): LargeFilesEvent | undefined 
     case "text":
       return undefined;
     case "run.finish": {
-      const { answered, finishReason, blockReason, steps, evidence, turns, usage } = event.result;
+      const { answered, finishReason, blockReason, steps, evidence, turns, usage, anchors, sources, modelText } = event.result;
       return {
         ...event,
         result: {
@@ -70,6 +79,10 @@ export function largeFilesEventOf(event: AskEvent): LargeFilesEvent | undefined 
           evidence,
           turns,
           usage,
+          // The chips and what they open, without the quotes (text of the files), and the model's own text for the history.
+          ...(anchors?.length ? { anchors } : {}),
+          ...(sources?.length ? { sources: sources.map(({ quote: _quote, ...source }) => source) } : {}),
+          ...(answered && typeof modelText === "string" ? { modelText } : {}),
         },
       };
     }
@@ -106,7 +119,7 @@ export async function streamWithPackage(options: {
   const { interactions: _i, interactionProject: _p, previousInteractionId: _id, cachedContent: _c, ...request } = options.request;
   const startedMs = Date.now();
   const vertexToken = request.provider === "vertex" ? await getVertexAccessToken() : undefined;
-  const upstream = createUpstreamRequest({ request: withoutDocuments(request), project, vertexToken, geminiApiKey: process.env.GEMINI_API_KEY });
+  const upstream = createUpstreamRequest({ request: withoutDocuments(withModelText(request)), project, vertexToken, geminiApiKey: process.env.GEMINI_API_KEY });
   const headers = upstream.init.headers as Record<string, string>;
   const body = JSON.parse(upstream.init.body as string) as UpstreamBody;
   // Only the document tools, which askGemini declares: an image or diagram specialist could not see what they found.
@@ -173,6 +186,9 @@ export async function streamWithPackage(options: {
       },
       documentIds: documentIds(request),
       contents: body.contents,
+      // For a page that draws chips, each citation mark leaves the text and a token, ⟦1⟧, stands
+      // where it was. Any other page gets each citation in words, "(app.log L250)": it would show a token as text.
+      citationMarkers: request.citationChips ? "token" : "keep",
       system: body.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") || undefined,
       ...(body.generationConfig ? { generationConfig: body.generationConfig } : {}),
       ...(explorerConfig ? { explorerGenerationConfig: explorerConfig } : {}),
@@ -196,6 +212,9 @@ export async function streamWithPackage(options: {
       onActivity: (text) => send({ event: "activity", data: { text } }),
       onStep: (text) => send({ event: "step", data: { text } }),
       onEvent: (event) => {
+        // Two notices say how the text itself was shown, and are no note for the user. A page that
+        // sends no `citationChips` is one from before them: it would show each as a note over the answer.
+        if (!request.citationChips && event.type === "notice" && (event.code === "remark" || event.code === "citations_only")) return;
         const data = largeFilesEventOf(event);
         if (data) send({ event: "largeFiles", data });
       },

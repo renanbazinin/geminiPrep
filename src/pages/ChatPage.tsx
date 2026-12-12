@@ -32,11 +32,14 @@ import type {
   ChatStreamRequest,
   ChatToolId,
   LargeFilesEvent,
+  AnswerChip,
 } from "../../shared/contracts";
+import { citationsOf } from "llm-large-files/client";
 import { IMAGE_MODEL_ID, IMAGE_MODEL_REGION, contentWithPresentationNotes } from "../../shared/chat-tools";
 import { compactDebugValue } from "../../shared/debug";
 import { EMPTY_LARGE_FILES_RUN, LargeFilesActivity, applyLargeFilesEvent } from "../components/LargeFilesActivity";
 import { MarkdownMessage } from "../components/MarkdownMessage";
+import { answerForHistory, chipLanguage, textToCopy } from "../lib/chips";
 import { MessageDebugBubble } from "../components/MessageDebugBubble";
 import { PresentationCards } from "../components/PresentationCards";
 import { useApp } from "../contexts/AppContext";
@@ -97,7 +100,8 @@ function directionFor(text: string): "rtl" | "ltr" {
 async function messageHistory(messages: ChatMessage[]): Promise<ChatStreamRequest["messages"]> {
   return Promise.all(messages
     .filter((message) => message.status !== "error" && (
-      Boolean(message.content.trim())
+      // What the request will carry: an answer about files that was only tokens, with no chip known, has nothing to say.
+      Boolean(answerForHistory(message).content.trim())
       || Boolean(message.attachments?.length)
       || Boolean(message.generatedImages?.length)
       || Boolean(message.presentations?.length)
@@ -111,10 +115,13 @@ async function messageHistory(messages: ChatMessage[]): Promise<ChatStreamReques
           ? await Promise.all(message.generatedImages.map(generatedImageToRequestPart))
           : []),
       ];
+      // An answer about files goes without the tokens of its chips, and with the model's own text beside it.
+      const answer = answerForHistory(message);
       return {
         role: message.role,
         // A plan or deck made in this turn goes along as a note, so the model has its id later.
-        content: contentWithPresentationNotes(message.content, message.presentations),
+        content: contentWithPresentationNotes(answer.content, message.presentations),
+        ...(answer.modelText ? { modelText: contentWithPresentationNotes(answer.modelText, message.presentations) } : {}),
         ...(files.length ? { files } : {}),
       };
     }));
@@ -360,7 +367,8 @@ function MessageActions({
 }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
-    await navigator.clipboard.writeText(message.content);
+    // A chip is copied as its source in words, "(app.log, line 250)": a token means nothing outside this page.
+    await navigator.clipboard.writeText(message.citations ? textToCopy(message.content, message.citations, chipLanguage(message.content)) : message.content);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   }
@@ -536,6 +544,10 @@ export function ChatPage() {
     let thinkingSummary = "";
     const steps: string[] = [];
     let largeFiles = EMPTY_LARGE_FILES_RUN;
+    // The chips of the answer so far: each `citation` event, then all of them with the result.
+    let citations: AnswerChip[] = [];
+    // Whether the message is marked as an answer about files: one whose text may hold tokens.
+    let aboutFiles = false;
     const sources: NonNullable<ChatMessage["sources"]> = [];
     const searchSuggestions: string[] = [];
     let generatedImages: ChatGeneratedImage[] = [];
@@ -582,14 +594,29 @@ export function ChatPage() {
           const next = applyLargeFilesEvent(largeFiles, event);
           const changed = next.calls !== largeFiles.calls || next.notes !== largeFiles.notes || next.usage !== largeFiles.usage;
           largeFiles = next;
+          let chips: Partial<ChatMessage> = {};
+          if (event.type === "citation") {
+            citations = [...citations, { anchor: event.anchor, sources: event.sources }];
+            chips = { citations };
+          } else if (event.type === "run.finish") {
+            if (event.result.anchors) citations = citationsOf(event.result);
+            chips = { citations, ...(event.result.modelText ? { modelText: event.result.modelText } : {}) };
+          } else if (!aboutFiles) {
+            // The first event of the library: from here on a token in the text is a chip, with or without its card yet.
+            chips = { citations };
+          }
+          aboutFiles = true;
           updateDebug({
             ...debug,
             response: { ...debug.response, events: withLargeFilesEvent(debug.response.events ?? [], event) },
-          }, changed ? {
-            ...(next.calls.length ? { largeFileCalls: next.calls } : {}),
-            ...(next.notes.length ? { largeFileNotes: next.notes } : {}),
-            ...(next.usage ? { largeFileUsage: next.usage } : {}),
-          } : {});
+          }, {
+            ...(changed ? {
+              ...(next.calls.length ? { largeFileCalls: next.calls } : {}),
+              ...(next.notes.length ? { largeFileNotes: next.notes } : {}),
+              ...(next.usage ? { largeFileUsage: next.usage } : {}),
+            } : {}),
+            ...chips,
+          });
         },
         onOpen(response) {
           updateDebug({
@@ -795,6 +822,8 @@ export function ChatPage() {
       ...(!image && settings.presentationTemplate ? { presentationTemplate: settings.presentationTemplate } : {}),
       // The user's lower token threshold, so the server plans files as this browser routed them.
       ...(inlineTokens !== undefined ? { largeFilesInlineTokens: inlineTokens } : {}),
+      // This page draws a chip for each citation of an answer about files.
+      citationChips: true,
       messages,
     };
   }
@@ -997,6 +1026,8 @@ export function ChatPage() {
                           <MarkdownMessage
                             complete={message.status !== "streaming"}
                             wrapAsMermaid={message.tool === "graph"}
+                            citations={message.citations}
+                            language={chipLanguage(message.content)}
                           >
                             {message.content}
                           </MarkdownMessage>

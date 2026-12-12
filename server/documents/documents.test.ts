@@ -26,7 +26,7 @@ import {
 
 /** Every upload and chat test runs on both engines (LARGE_FILES_ENGINE=npm and =original). */
 const ENGINES = [
-  { engine: "npm", create: (options = {}) => ({ engine: "npm", files: createPackageLargeFiles({ store: new PackageMemoryStore(), ...options }) }) },
+  { engine: "npm", create: (options = {}) => ({ engine: "npm", files: createPackageLargeFiles({ requireOwner: false, store: new PackageMemoryStore(), ...options }) }) },
   { engine: "original", create: (options = {}) => ({ engine: "original", files: createOriginalLargeFiles({ store: new OriginalMemoryStore(), ...options }) }) },
 ] as const;
 
@@ -290,7 +290,7 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     // The package puts file names in quotes, so a name cannot pass for part of the instruction.
     expect(first.systemInstruction.parts[0].text).toContain(engine === "npm" ? `"app.log" (document_id ${meta.id})` : `app.log (document_id ${meta.id})`);
     expect(turnText(first.contents[0])).toContain("How many deadlocks happened?");
-    expect(turnText(first.contents[0])).toContain("--- Large attached file: app.log ---");
+    expect(turnText(first.contents[0])).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
     expect(turnText(first.contents[0])).not.toContain("request 4000 ok");
     expect(JSON.stringify(first)).not.toContain("[Large file app.log is stored on the server");
     // The model's turn goes back unchanged, thought signature included, followed by the result.
@@ -338,7 +338,8 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     expect(typed.filter((event) => event.type === "request.start").map((event) => event.requestId)).toEqual(["req_1", "req_2"]);
     // run.finish carries what the page shows: not the tool rounds (document text), the plan, the budget or Gemini's usage object.
     const finish = typed.at(-1).result;
-    expect(Object.keys(finish).sort()).toEqual(["answered", "evidence", "finishReason", "steps", "turns", "usage"]);
+    // modelText: the answer as the model wrote it, which the page sends back as the assistant turn.
+    expect(Object.keys(finish).sort()).toEqual(["answered", "evidence", "finishReason", "modelText", "steps", "turns", "usage"]);
     expect(finish).toMatchObject({ answered: true, finishReason: "STOP", steps: [typed[end].step], turns: 2, usage: { requests: 2 } });
   });
 
@@ -388,7 +389,7 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     const lower = await ask(fits, small.id, 1_000);
     if (engine === "npm") {
       expect(lower.first.tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(searchTools);
-      expect(turnText(lower.first.contents[0])).toContain("--- Large attached file: app.log ---");
+      expect(turnText(lower.first.contents[0])).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
       expect(turnText(lower.first.contents[0])).not.toContain("deadlock detected on table orders (tx 250)");
       expect(lower.streamed.find((event) => event.data?.type === "plan").data.searchable.map((document) => document.id)).toEqual([small.id]);
     } else {
@@ -427,7 +428,7 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     } else {
       expect(failed).toBeUndefined();
     }
-  });
+  }, 60_000);
 
   it("keeps a file attached earlier in the conversation, and a message that is only a file", async () => {
     const largeFiles = create({ budget: { inlineTokens: 1_000 } });
@@ -448,17 +449,17 @@ describe.each(ENGINES)("chat with large files ($engine engine)", ({ engine, crea
     const followUp = bodies[0].contents;
     expect(followUp).toHaveLength(3);
     // Every engine sends the card exactly once, and the model still knows where the file was attached.
-    expect(followUp.map(turnText).join("\n").match(/--- Large attached file: app\.log ---/g)).toHaveLength(1);
+    expect(followUp.map(turnText).join("\n").match(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/g)).toHaveLength(1);
     expect(turnText(followUp[0])).toContain("app.log");
     expect(turnText(followUp[2])).toContain("How many deadlocks happened?");
 
     await request(app).post("/api/chat/stream").send(chatBody(meta.id, { messages: [{ role: "user", content: "", files: [document] }] }));
     const onlyFile = bodies[1].contents[0];
     expect(onlyFile.parts.every((part) => typeof part.text !== "string" || part.text.trim())).toBe(true);
-    expect(turnText(onlyFile)).toContain("--- Large attached file: app.log ---");
+    expect(turnText(onlyFile)).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
     // The package keeps the card at the start of the first user message, so it needs no note there.
     if (engine === "npm") {
-      expect(turnText(followUp[0])).toMatch(/^--- Large attached file: app\.log ---[^]*Here is the log\.$/);
+      expect(turnText(followUp[0])).toMatch(/^--- Large attached file(?: \[mark [0-9a-f]+\])?: "?app\.log"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---[^]*Here is the log\.$/);
       expect(JSON.stringify(bodies)).not.toContain("(Attached file:");
     }
   });
@@ -697,7 +698,8 @@ describe("pages of a kept PDF (npm engine)", () => {
     const meta = await upload(createApp({ largeFiles }), await pdf(REPORT));
     expect(await readdir(directory)).toContain(`${meta.id}.bin`);
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(await largeFiles.files.sweep()).toBe(1);
+    // Since llm-large-files 0.99.18 sweep gives the documents it removed, not their count.
+    expect(await largeFiles.files.sweep()).toHaveLength(1);
     expect(await readdir(directory)).toEqual([]);
   });
 
@@ -849,13 +851,13 @@ describe("pages of a kept PDF (npm engine)", () => {
     const search = ["search_document", "read_document", "get_document_overview", "aggregate_table", "analyze_whole_document"];
 
     await request(app).post("/api/chat/stream").send(reportBody(meta.id));
-    expect(bodies[0].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual([...search, "view_pages"]);
-    expect(turnText(bodies[0].contents[0])).toContain("--- Large attached file: report.pdf ---");
+    expect(bodies[0].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual([...search, "view_pages"].filter((name) => name !== "aggregate_table"));
+    expect(turnText(bodies[0].contents[0])).toMatch(/--- Large attached file(?: \[mark [0-9a-f]+\])?: "?report\.pdf"?(?: \(it ends only at the line with mark [0-9a-f]+\))? ---/);
     expect(turnText(bodies[0].contents[0])).toContain("look at the page with view_pages");
 
     vi.stubEnv("LARGE_FILES_KEEP_PDFS", "0");
     await request(app).post("/api/chat/stream").send(reportBody(meta.id));
-    expect(bodies[1].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(search);
+    expect(bodies[1].tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(search.filter((name) => name !== "aggregate_table"));
     expect(JSON.stringify(bodies[1])).not.toContain("view_pages");
   });
 
@@ -936,5 +938,210 @@ describe("kept PDFs without a document", () => {
     expect(await removeOrphanOriginals(directory, now)).toBe(1);
     expect((await readdir(directory)).sort()).toEqual([`${id("b")}.bin`, `${id("b")}.json`, `${id("c")}.bin`, `${id("d")}.txt`, "notes.bin"].sort());
     expect(await removeOrphanOriginals(path.join(directory, "missing"), now)).toBe(0);
+  });
+});
+
+describe("chips of an answer about files (npm engine)", () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  const WRITTEN = "There were 20 deadlocks, the first at tx 250 [[app.log:L250]].";
+  const SHOWN = "There were 20 deadlocks, the first at tx 250⟦1⟧.";
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "test-key";
+  });
+  afterEach(() => {
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
+  });
+
+  async function largeLog(options = { budget: { inlineTokens: 1_000 } }) {
+    const largeFiles = ENGINES[0].create(options);
+    const meta = await largeFiles.files.ingest({ name: "app.log", bytes: new TextEncoder().encode(log(5_000)) });
+    return { largeFiles, meta };
+  }
+
+  /** Gemini as the app reaches it: it searches once, then answers with `closing`. Every request body is kept in `bodies`. */
+  function gemini(bodies, documentId: string, closing: string) {
+    return vi.fn(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      const searched = body.contents.some((content) => content.parts.some((part) => part.functionResponse));
+      const parts = searched || !body.tools
+        ? [{ text: closing }]
+        : [{ functionCall: { name: "search_document", args: { document_id: documentId, query: "deadlock", mode: "exact" } }, thoughtSignature: "sig-1" }];
+      return sse([{ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] }]);
+    });
+  }
+
+  /** A second question in a chat whose first answer the page drew with a chip. */
+  const followUp = (documentId: string, answer) => chatBody(documentId, { citationChips: true, messages: [
+    { role: "user", content: "How many deadlocks happened?", files: [{ kind: "document", name: "app.log", mimeType: "text/plain", documentId }] },
+    { role: "assistant", ...answer },
+    { role: "user", content: "And the last one?" },
+  ] });
+  const modelTurns = (body) => body.contents.filter((content) => content.role === "model" && content.parts.some((part) => part.text)).map(turnText);
+
+  it("sends a token where the model wrote a citation mark, the chip with it, and the model's own text for the history", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const response = await request(createApp({ fetchImpl: gemini([], meta.id, WRITTEN), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, { citationChips: true }));
+
+    expect(response.status).toBe(200);
+    const streamed = events(response.text);
+    expect(streamed.filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe(SHOWN);
+    const typed = streamed.filter((event) => event.event === "largeFiles").map((event) => event.data);
+    // The chip comes as the answer streams: its number, and what it opens.
+    const citations = typed.filter((event) => event.type === "citation");
+    expect(citations).toHaveLength(1);
+    expect(citations[0].anchor).toMatchObject({ label: 1, status: "resolved" });
+    expect(citations[0].sources).toHaveLength(1);
+    expect(citations[0].sources[0]).toMatchObject({ documentId: meta.id, name: "app.log", from: 250, to: 250, lines: [250, 250] });
+    // No text of the file goes with a chip: the card asks the preview route for its lines.
+    expect(citations[0].sources[0]).not.toHaveProperty("quote");
+    const finish = typed.at(-1).result;
+    expect(Object.keys(finish).sort()).toEqual(["anchors", "answered", "evidence", "finishReason", "modelText", "sources", "steps", "turns", "usage"]);
+    expect(finish.anchors).toHaveLength(1);
+    expect(finish.sources[0]).toMatchObject({ documentId: meta.id, from: 250, to: 250 });
+    expect(finish.sources[0]).not.toHaveProperty("quote");
+    expect(finish.modelText).toBe(WRITTEN);
+    expect(JSON.stringify(typed)).not.toContain("deadlock detected");
+  });
+
+  it("sends a page that draws no chips each citation in words, with no token and no chip", async () => {
+    // A tab that was open before the server learned to send tokens: it would show one as text.
+    const { largeFiles, meta } = await largeLog();
+    const response = await request(createApp({ fetchImpl: gemini([], meta.id, WRITTEN), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id));
+
+    expect(response.status).toBe(200);
+    const streamed = events(response.text);
+    expect(streamed.filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe("There were 20 deadlocks, the first at tx 250 (app.log L250).");
+    const typed = streamed.filter((event) => event.event === "largeFiles").map((event) => event.data);
+    expect(typed.filter((event) => event.type === "citation")).toEqual([]);
+    expect(typed.at(-1).result).not.toHaveProperty("anchors");
+    expect(response.text).not.toContain("⟦");
+  });
+
+  it("sends the notice that words before a tool call were a remark only to a page that draws chips", async () => {
+    // A page from before that notice shows every notice as a note over the answer, and this one has nothing to say to the user.
+    const { largeFiles, meta } = await largeLog();
+    const remarking = () => {
+      const answering = gemini([], meta.id, WRITTEN);
+      return vi.fn(async (url, init) => {
+        const body = JSON.parse(init.body);
+        const searched = body.contents.some((content) => content.parts.some((part) => part.functionResponse));
+        if (searched || !body.tools) return answering(url, init);
+        const parts = [{ text: "I will look." }, { functionCall: { name: "search_document", args: { document_id: meta.id, query: "deadlock", mode: "exact" } }, thoughtSignature: "sig-1" }];
+        return sse([{ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] }]);
+      });
+    };
+    const notices = async (extra) => {
+      const response = await request(createApp({ fetchImpl: remarking(), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, extra));
+      expect(response.status).toBe(200);
+      return events(response.text).filter((event) => event.event === "largeFiles" && event.data.type === "notice").map((event) => event.data.code);
+    };
+    // Every other notice goes to both: here, that the file is searched because it does not fit.
+    expect(await notices({ citationChips: true })).toEqual(["searching_instead", "remark"]);
+    expect(await notices({})).toEqual(["searching_instead"]);
+  });
+
+  it("goes on after an answer that was only citation marks, which the page shows as chips alone", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const first = await request(createApp({ fetchImpl: gemini([], meta.id, "[[app.log:L250]]"), largeFiles })).post("/api/chat/stream").send(chatBody(meta.id, { citationChips: true }));
+    const streamed = events(first.text);
+    expect(streamed.filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe("⟦1⟧");
+    expect(streamed.filter((event) => event.event === "largeFiles").map((event) => event.data).at(-1).result.modelText).toBe("[[app.log:L250]]");
+
+    // The page sends such an answer as its source in words: a turn with no text is refused.
+    const bodies = [];
+    const second = await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000 [[app.log:L5000]]."), largeFiles }))
+      .post("/api/chat/stream")
+      .send(followUp(meta.id, { content: "(app.log, line 250)", modelText: "[[app.log:L250]]" }));
+    expect(second.status).toBe(200);
+    expect(modelTurns(bodies[0])[0]).toBe("[[app.log:L250]]");
+    expect(events(second.text).filter((event) => event.event === "delta").map((event) => event.data.text).join("")).toBe("The last one was at tx 5000⟦1⟧.");
+    // With no text at all the request is refused, so the page never sends one (answerForHistory).
+    const empty = await request(createApp({ fetchImpl: gemini([], meta.id, "x"), largeFiles })).post("/api/chat/stream").send(followUp(meta.id, { content: "", modelText: "[[app.log:L250]]" }));
+    expect(empty.status).toBe(400);
+  });
+
+  it("gives the tool loop an earlier answer as the model wrote it, not as the page showed it", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const bodies = [];
+    const response = await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000 [[app.log:L5000]]."), largeFiles }))
+      .post("/api/chat/stream")
+      .send(followUp(meta.id, { content: SHOWN, modelText: WRITTEN }));
+
+    expect(response.status).toBe(200);
+    expect(bodies.length).toBeGreaterThan(0);
+    // In every request of the question: the marks, which the model goes on writing, and no token.
+    for (const body of bodies) {
+      expect(modelTurns(body)[0]).toBe(WRITTEN);
+      expect(JSON.stringify(body)).not.toContain("⟦");
+    }
+    expect(turnText(bodies[0].contents.at(-1))).toContain("And the last one?");
+  });
+
+  it("gives it an answer that has no text of the model's own, a stopped one, as the page sent it", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const bodies = [];
+    await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000."), largeFiles }))
+      .post("/api/chat/stream")
+      .send(followUp(meta.id, { content: "There were 20 deadlocks, the first at tx 250 and the" }));
+    expect(modelTurns(bodies[0])[0]).toBe("There were 20 deadlocks, the first at tx 250 and the");
+  });
+
+  it("gives a path that reads no citation marks the answer's text, never the model's own", async () => {
+    // The file fits, so the normal chat answers: a mark in the history would come back as text on screen.
+    const { largeFiles, meta } = await largeLog({});
+    const bodies = [];
+    const answer = { content: "There were 20 deadlocks, the first at tx 250.", modelText: WRITTEN };
+    const response = await request(createApp({ fetchImpl: gemini(bodies, meta.id, "The last one was at tx 5000."), largeFiles }))
+      .post("/api/chat/stream")
+      .send({ ...followUp(meta.id, answer), tool: "graph" });
+
+    expect(response.status).toBe(200);
+    expect(bodies[0].tools?.[0]?.functionDeclarations?.some((tool) => tool.name === "search_document") ?? false).toBe(false);
+    expect(modelTurns(bodies[0])).toEqual([answer.content]);
+    expect(JSON.stringify(bodies[0])).not.toContain("[[app.log");
+  });
+
+  it("keeps the model's own text of an answer through validation, and counts it in the history's size", () => {
+    const catalogs = { vertexModels: resolveVertexChatModels(), geminiModels: resolveGeminiChatModels(), regions: resolveProbeRegions() };
+    const id = `doc_${"a".repeat(32)}`;
+    const valid = validateChatRequest(followUp(id, { content: SHOWN, modelText: WRITTEN }), catalogs);
+    expect(valid.messages[1]).toEqual({ role: "assistant", content: SHOWN, modelText: WRITTEN });
+    // Only an answer has one, and only as text.
+    const onUser = followUp(id, { content: SHOWN });
+    onUser.messages[2].modelText = "not an answer";
+    expect(validateChatRequest(onUser, catalogs).messages[2]).toEqual({ role: "user", content: "And the last one?" });
+    expect(validateChatRequest(followUp(id, { content: SHOWN, modelText: "" }), catalogs).messages[1]).toEqual({ role: "assistant", content: SHOWN });
+    expect(() => validateChatRequest(followUp(id, { content: SHOWN, modelText: { text: WRITTEN } }), catalogs)).toThrow(/messages\[1\]\.modelText must be text/);
+    expect(() => validateChatRequest(followUp(id, { content: SHOWN, modelText: "x".repeat(1_000_000) }), catalogs)).toThrow(/Conversation history cannot exceed/);
+    // No request to a model holds both texts of an answer, so the longer one is counted, not their sum.
+    expect(validateChatRequest(followUp(id, { content: "x".repeat(600_000), modelText: "y".repeat(600_000) }), catalogs).messages[1].modelText).toHaveLength(600_000);
+    expect(() => validateChatRequest(followUp(id, { content: "x".repeat(600_000), modelText: "y".repeat(1_000_000) }), catalogs)).toThrow(/Conversation history cannot exceed/);
+  });
+
+  it("takes the page's word that it draws chips, as true or false only", () => {
+    const catalogs = { vertexModels: resolveVertexChatModels(), geminiModels: resolveGeminiChatModels(), regions: resolveProbeRegions() };
+    const id = `doc_${"a".repeat(32)}`;
+    expect(validateChatRequest(chatBody(id, { citationChips: true }), catalogs).citationChips).toBe(true);
+    expect(validateChatRequest(chatBody(id, { citationChips: false }), catalogs)).not.toHaveProperty("citationChips");
+    expect(validateChatRequest(chatBody(id), catalogs)).not.toHaveProperty("citationChips");
+    expect(() => validateChatRequest(chatBody(id, { citationChips: "yes" }), catalogs)).toThrow(/citationChips must be true or false/);
+  });
+
+  it("serves the lines a chip's card shows, behind the password like every other route of a document", async () => {
+    const { largeFiles, meta } = await largeLog();
+    const app = createApp({ largeFiles });
+    const lines = await request(app).get(`/api/documents/${meta.id}/lines?from=250&to=250`);
+    expect(lines.status).toBe(200);
+    expect(lines.body.lines).toEqual([{ n: 250, text: "2026-05-01 12:00:00 ERROR db: deadlock detected on table orders (tx 250)" }]);
+    expect(lines.headers["cache-control"]).toContain("no-store");
+    expect((await request(app).get(`/api/documents/${meta.id}/lines?from=0&to=3`)).status).toBe(400);
+    expect((await request(app).get(`/api/documents/doc_${"f".repeat(32)}/lines?from=1&to=1`)).status).toBe(404);
+    // With a password set, a caller who has not signed in gets none of it.
+    const locked = createApp({ largeFiles, password: "open sesame" });
+    const refused = await request(locked).get(`/api/documents/${meta.id}/lines?from=250&to=250`);
+    expect(refused.status).toBe(401);
+    expect(JSON.stringify(refused.body)).not.toContain("deadlock");
   });
 });

@@ -38,10 +38,14 @@ export function documentRoutes(largeFiles: ServerLargeFiles) {
 
 /** The npm engine: llm-large-files' own handlers, which read the raw body themselves. */
 function packageRoutes(files: Extract<ServerLargeFiles, { engine: "npm" }>["files"]) {
-  const handlers = createDocumentHandlers(files);
+  // The preview route: the lines a chip's card shows. No hook masks tool results in this app, so none masks a preview.
+  const handlers = createDocumentHandlers(files, { preview: { onPreview: null } });
   const router = express.Router();
   router.post("/", (req, res, next) => {
     handlers.upload(req, res).catch(next);
+  });
+  router.get("/:id/lines", (req, res, next) => {
+    handlers.preview!(req, res, req.params.id).catch(next);
   });
   router.get("/:id", (req, res, next) => {
     handlers.get(req, res, req.params.id).catch(next);
