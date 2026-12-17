@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { ChatMessage, ChatStreamRequest, PublicConfig } from "../../shared/contracts";
-import { AppProvider } from "../contexts/AppContext";
+import { AppProvider, useApp } from "../contexts/AppContext";
 import { ConfigProvider } from "../contexts/ConfigContext";
 import { FALLBACK_SETTINGS } from "../lib/storage";
 import { ChatPage } from "./ChatPage";
@@ -458,4 +458,81 @@ it("sends an answer that a reload cut, which the page stored as it streamed, wit
     { role: "assistant", content: "The first was at tx 250 and the" },
     { role: "user", content: "And the last one?" },
   ]);
+});
+
+it("shows a deck's slides as soon as the tools make it, and in a conversation opened again only when asked", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const deck = {
+    kind: "deck", id: "deck_abc123", templateId: "demo", templateName: "Demo", title: "City bikes",
+    slides: [{ number: 1, layout: "cover", title: "City bikes" }, { number: 2, layout: "closing", title: "Thank you" }],
+    file: "/api/presentations/files/demo/deck_abc123.pptx", bytes: 40_000, context: "{}",
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/config") return new Response(JSON.stringify(largeFilesConfig()));
+    if (url === "/api/chat/stream") {
+      return new Response(`event: presentation\ndata: ${JSON.stringify(deck)}\n\nevent: delta\ndata: ${JSON.stringify({ text: "The deck is ready." })}\n\nevent: done\ndata: {}\n\n`);
+    }
+    return new Response("{}", { status: 404 });
+  }));
+  mountChat();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Make a deck about city bikes" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("The deck is ready.");
+  // Made in this visit: the slides are drawn at once, and nothing is offered.
+  expect(await screen.findByRole("img", { name: "Slide 1. City bikes" })).toHaveAttribute("src", "/api/presentations/files/demo/deck_abc123/slides/1.svg");
+  expect(screen.queryByRole("button", { name: "Generate preview" })).toBeNull();
+
+  // The conversation opened again (here, after a reload): the card waits to be asked.
+  cleanup();
+  mountChat();
+  await screen.findByText("The deck is ready.");
+  expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", deck.file);
+  expect(screen.queryByRole("img", { name: /^Slide / })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Generate preview" }));
+  expect(screen.getByRole("img", { name: "Slide 2. Thank you" })).toHaveAttribute("src", "/api/presentations/files/demo/deck_abc123/slides/2.svg");
+});
+
+it("draws a deck at once only when it is made in the conversation on screen", async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  const deck = {
+    kind: "deck", id: "deck_def456", templateId: "demo", templateName: "Demo", title: "Bus lanes",
+    slides: [{ number: 1, layout: "cover", title: "Bus lanes" }],
+    file: "/api/presentations/files/demo/deck_def456.pptx", bytes: 20_000, context: "{}",
+  };
+  let send: (text: string) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/config") return new Response(JSON.stringify(largeFilesConfig()));
+    if (url === "/api/chat/stream") {
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream({
+        start(controller) {
+          send = (text) => {
+            controller.enqueue(encoder.encode(text));
+            if (text.includes("event: done")) controller.close();
+          };
+        },
+      }));
+    }
+    return new Response("{}", { status: 404 });
+  }));
+  let app: ReturnType<typeof useApp> | null = null;
+  function Switcher() {
+    app = useApp();
+    return null;
+  }
+  render(<MemoryRouter><AppProvider><ConfigProvider><Switcher /><ChatPage /></ConfigProvider></AppProvider></MemoryRouter>);
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Make a deck about bus lanes" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByRole("button", { name: "Stop generating" });
+  const first = app!.activeConversationId;
+  // Another conversation is opened while the deck is made; it finishes there.
+  act(() => void app!.newConversation());
+  send(`event: presentation\ndata: ${JSON.stringify(deck)}\n\nevent: delta\ndata: ${JSON.stringify({ text: "Ready." })}\n\nevent: done\ndata: {}\n\n`);
+  await waitFor(() => expect(app!.conversations.find((conversation) => conversation.id === first)?.messages.at(-1)?.status).not.toBe("streaming"));
+  act(() => app!.setActiveConversationId(first));
+  await screen.findByText("Ready.");
+  expect(screen.getByRole("button", { name: "Generate preview" })).toBeInTheDocument();
+  expect(screen.queryByRole("list", { name: "Slides of Bus lanes" })).toBeNull();
 });

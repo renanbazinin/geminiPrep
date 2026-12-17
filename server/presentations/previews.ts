@@ -89,10 +89,14 @@ export class SlidePictures {
     ), pattern);
   }
 
-  /** A slide of a deck the chat made. A deck's file never changes, so its id is the key. */
-  deckSlide(key: string, pptx: Uint8Array, slide: number): Promise<Picture | undefined> {
+  /**
+   * A slide of a deck the chat made. A deck's file never changes, so its id is the key. `direction`
+   * is the deck's: in a deck that reads right to left, slotdeck sets every paragraph with a Hebrew
+   * letter right to left, also one that starts with a Latin word, and the picture does the same.
+   */
+  deckSlide(key: string, pptx: Uint8Array, slide: number, direction?: "ltr" | "rtl"): Promise<Picture | undefined> {
     return this.from(`deck:${key}`, async (provider) => {
-      const previews = await provider.renderSlides({ pptx });
+      const previews = await provider.renderSlides(direction ? { pptx, direction } : { pptx });
       return new Map(previews.map((preview) => [String(preview.slide), preview]));
     }, String(slide));
   }

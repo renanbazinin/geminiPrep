@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { TOOL_NAMES } from "slotdeck";
+import { renderDeck, storeKeys, TOOL_NAMES, type DeckSpec } from "slotdeck";
 import { createApp } from "../app.js";
 import { resolveGeminiChatModels } from "../catalog.js";
 import { contentWithPresentationNotes, PRESENTATION_NOTE_PREFIX } from "../../shared/chat-tools.js";
@@ -13,6 +13,7 @@ import { resolveVertexChatModels, resolveProbeRegions } from "../catalog.js";
 import { nearestAspectRatio } from "./models.js";
 import { SlidePictures } from "./previews.js";
 import { downloadName } from "./routes.js";
+import { presentationCard } from "./chat.js";
 import { TemplateLibrary, deckFieldValues } from "./templates.js";
 
 const DEMO_PPTX = path.resolve(process.cwd(), "presentation-templates", "demo", "template.pptx");
@@ -428,7 +429,8 @@ describe("PPTX Studio: prepare and publish", () => {
     expect(listed.body.templates.find((template) => template.id === uploaded.id)).toMatchObject({ published: true });
   });
 
-  it("never drafts a template twice: preparing one that has layouts calls no model and loses no name", async () => {
+  // Three prepares of a whole template: about 7 s on a slower machine, over the 5 s default.
+  it("never drafts a template twice: preparing one that has layouts calls no model and loses no name", { timeout: 20_000 }, async () => {
     const model = scriptedDraft();
     const app = createApp({ presentations: library, fetchImpl: model.fetchImpl });
     const copy = (await request(app).post("/api/presentations/templates/demo/duplicate").send({ name: "In use" })).body;
@@ -494,6 +496,8 @@ describe("presentation tools in the chat", () => {
     expect(first.tools[0].functionDeclarations.map((tool) => tool.name)).toEqual(Object.values(TOOL_NAMES));
     expect(first.systemInstruction.parts[0].text).toContain(`A new presentation starts with ${TOOL_NAMES.plan}`);
     expect(first.systemInstruction.parts[0].text).toContain('The template is "Demo"');
+    // After the app's own lines, the lines slotdeck's tools carry (tools.instructions), as they are.
+    expect(first.systemInstruction.parts[0].text).toContain('Set "slide_count" whenever the user names a number of slides');
     expect(second.contents.at(-1).parts[0].functionResponse).toMatchObject({ name: TOOL_NAMES.plan, response: { plan_id: plan.id } });
     // Photos are off, so the planner is told to plan none.
     expect(planning.calls.interactions[0].input).toContain("Do not plan any photos.");
@@ -541,6 +545,45 @@ describe("presentation tools in the chat", () => {
     expect((await request(app).get("/api/presentations/files/demo/deck_0000000000/slides/1.svg")).status).toBe(404);
     expect((await request(app).get("/api/presentations/files/demo/deck_0000000000.pptx")).status).toBe(404);
     expect((await request(app).get("/api/presentations/files/demo/..%2Fdeck.pptx")).status).toBe(404);
+  });
+
+  it("draws a deck's slides in the deck's reading direction, as its file reads", async () => {
+    // A Hebrew deck that reads right to left: slotdeck sets every paragraph with a Hebrew letter right
+    // to left, also one that starts with a Latin word. Drawn by its first letter, it would read left to right.
+    const demo = (await library.get("demo"))!;
+    const deck: DeckSpec = {
+      title: "שירות",
+      language: "he",
+      direction: "rtl",
+      fields: deckFieldValues(demo),
+      slides: [{ pattern: "cover", slots: { title: "AI בשירות הלקוחות" } }],
+    };
+    const { pptx } = renderDeck(demo.template, deck, { layout: "adaptive" });
+    const store = library.store("demo");
+    await store.set(storeKeys.deck("deck_hebrew1"), new TextEncoder().encode(JSON.stringify(deck)));
+    await store.set(storeKeys.pptx("deck_hebrew1"), pptx);
+    const slide = await request(createApp({ presentations: library })).get("/api/presentations/files/demo/deck_hebrew1/slides/1.svg").buffer(true).parse(binary);
+    expect(slide.status).toBe(200);
+    expect(slide.body.toString("utf8")).toMatch(/<p dir="rtl"[^>]*>(?:<span[^>]*>)*AI בשירות הלקוחות/);
+  });
+
+  it("shows a free slide of a plan by what it holds, not as a layout of the template", async () => {
+    const demo = (await library.get("demo"))!;
+    const description = "A slide laid out for this presentation: a chart and a text.";
+    const card = presentationCard(TOOL_NAMES.plan, {
+      output: {
+        plan_id: "plan_free1",
+        slides: [
+          { number: 1, layout: "cover", purpose: "Open the deck" },
+          { number: 2, layout: "free", layout_description: description, purpose: "Compare the stations", free_layout: true },
+        ],
+      },
+      plan: { title: "City bikes", slides: [{ pattern: "cover", purpose: "Open the deck" }, { pattern: "free", purpose: "Compare the stations" }] },
+    } as never, demo);
+    expect(card?.kind === "plan" ? card.slides : undefined).toEqual([
+      { number: 1, layout: "cover", purpose: "Open the deck" },
+      { number: 2, layout: "free", purpose: "Compare the stations", free: true, description },
+    ]);
   });
 
   it("tells the model in words when a tool cannot do what it asked", async () => {

@@ -1,7 +1,7 @@
 # Presentations and PPTX Studio
 
 Gemini Prep makes PowerPoint decks with the [`slotdeck`](https://www.npmjs.com/package/slotdeck)
-package (0.3.1). A template is an ordinary .pptx of sample slides. slotdeck clones those slides and
+package (0.14.2). A template is an ordinary .pptx of sample slides. slotdeck clones those slides and
 fills the shapes marked as slots, so logo, backgrounds, fonts and decorations are never redrawn. A
 model decides what goes on each slide; the code does the drawing.
 
@@ -21,13 +21,22 @@ There are two parts:
    count: their text is part of the conversation.
 3. Gemini answers with a **plan**: a card that lists the slides, each with a picture of its layout
    and the point it makes. The picture shows the layout with the template's own filler words:
-   nothing is written yet.
+   nothing is written yet. A slide marked "laid out for this slide" is a *free slide*: slotdeck
+   lays it out for its own parts (several charts, a long text, many cards), so it has no layout
+   picture yet, and the card says what it will hold.
 4. Press **Create presentation**, or say what to change in the plan ("add a slide that compares
    the three options in a table").
-5. The created deck appears as a card with pictures of its slides and a **Download** button. A
-   picture opens larger in a tab of its own. Ask for changes in words: "shorten slide 3", "make
-   the text larger", "translate it to Hebrew". Only the slides a change touches are rewritten, and
-   every change makes a new file; earlier ones stay.
+5. The created deck appears as a card with a **Download** button. Under the card, apart from it,
+   are its slides: small bare pictures, drawn once from the file, with no frame, captions or
+   scrollbar. They slide in, then drift slowly from left to right and back to the start, until
+   you drag the row with the mouse, click in it, swipe it, scroll it sideways or press a key in
+   it; then it stays where you put it. Pointing at the row holds it still, scrolling the page past it does not stop it, and with
+   reduced motion set in the system it does not move. A side with more slides beyond it fades
+   out. A slide opens larger in a tab of its own. In a conversation you open again, the card
+   offers **Generate preview** beside **Download** instead, and the slides are drawn only when
+   you press it. Ask for changes in words: "shorten slide 3", "make the text larger", "translate
+   it to Hebrew". Only the slides a change touches are rewritten, and every change makes a new
+   file; earlier ones stay.
 
 "Text only" as a wish is passed on to the planner (`text_only`), which then uses the template's
 plain text layouts and no cards, tables or charts. "No photos" leaves those in.
@@ -39,6 +48,12 @@ What Gemini is told and what it is not:
 | Chat model | The conversation, and for each tool call a small result: an id, the title, one line per slide | Deck JSON, pictures, the pptx |
 | slotdeck's planning model | The brief, the template's layouts with their slot limits, descriptions of the icons | Pictures, the pptx |
 | Image model | One description per photo | Everything else |
+
+The chat model's system prompt is the user's own system instruction, then a few lines of this
+app's (the cards, the notes, no links), then the lines slotdeck's tools carry for it
+(`tools.instructions`: pass a number of slides on, the user's own text word for word, tell the user
+about a cut, stacked charts and lines over columns, …). Those come from the installed slotdeck as
+they are, so they keep up with the tools (`server/presentations/chat.ts`).
 
 A plan or deck from an earlier turn reaches the chat model again as a note after that turn's text
 (`[presentation tool result] {…}`), which is how it knows the id to create or change. The browser
@@ -155,9 +170,15 @@ They go to the browser only. No model is sent one.
 
 - **The text in a picture is real text, set by the browser.** It uses the fonts the viewer has, so
   where a template's fonts are missing, lines can break elsewhere. A picture shows what a slide
-  looks like; it does not prove that a text fits. slotdeck's own notes list what Pagus draws
-  differently from PowerPoint: text anchored to the bottom of its box, rounded corners of pictures,
-  right-to-left tables, the steps of a chart's axis.
+  looks like; it does not prove that a text fits. From slotdeck 0.14.2 the adapter corrects line
+  spacing, boxes that fit their text, hidden background graphics, bullets, right-to-left
+  paragraphs and tables, and table cells. What Pagus still draws differently from PowerPoint is
+  listed in slotdeck's `docs/preview.md`: a line that just fits may wrap, text in columns, details
+  of native charts, table style colours, rounded corners of pictures. Lines in a table cell are
+  spaced by the typeface's own metrics: with a tall typeface such as Heebo, a row of four lines
+  comes out a fifth taller than in a text box.
+- A deck's slides are drawn in the deck's reading direction, so a Hebrew line that starts with a
+  Latin word reads right to left in the picture as it does in the file.
 - A picture is made from a file somebody uploaded, so it is served as an image and nothing else:
   the response carries `Content-Security-Policy: sandbox`, and the pages show it with `<img>`.
 - `PRESENTATIONS_PREVIEWS=0` turns pictures off. The app then draws each layout as boxes, from the
@@ -199,15 +220,30 @@ Nothing removes old decks. A deck with photos is a few megabytes; clear
 
 Settings are the `PRESENTATIONS_*` variables in `.env.example`.
 
-## What of slotdeck 0.3.1 is not used
+## What of slotdeck 0.14.2 is not used
 
 - **Text measured with the template's fonts** (`fontkitMetrics`, `measuredBudgets`, shrinking text
   to fit). It needs the font files of each template on the server, which a Cloud Run image does not
   have. Budgets are therefore the cautious ones a draft works out from box and font size.
 - **Design checks and reviews** (`checkDesign`, the planner's `review` option).
 - **Other layouts for one slide** (`slideAlternatives`).
+- **The user's own documents** as text for the slides (the tools' `documents` option): a pasted
+  text goes into the tool's `instructions` instead, whole.
+- **Tables that go on over the next slides** (`continueTables`, off by default).
+- **A chart direction for right-to-left templates** (`chartDirection`): the studio has no setting
+  for it; "Change it in words" can set it.
 
 ## What was run live
+
+17 December 2026, with slotdeck 0.14.2 (installed from the release before it was published), in
+the app's built-in browser on Linux, with no model configured:
+
+| Check | Result |
+|---|---|
+| PPTX Studio lists the demo template; its 13 slides and 18 layouts are drawn | worked; the sidebar names slotdeck 0.14.2; the cover title sits at its anchor, bullets hang, a table grows |
+| Sample deck (every layout, slots filled close to their budget) | an 18-slide pptx; drawn by the app and by LibreOffice, the pictures match apart from the differences slotdeck lists |
+| Duplicate the demo, prepare again (no model) | worked: 22 layouts, 4 variants added, 4 things settled; no server error |
+| Plan and create a deck in the chat | not run live (no Gemini key or GCP project on the machine); in-process with a scripted model, four decks in English and Hebrew, 50 pictures checked |
 
 13 November 2026, with slotdeck 0.1.0:
 
@@ -252,5 +288,5 @@ real Pagus library.
 | `server/presentations/models.ts` | The text model and photo source for a provider |
 | `server/presentations/routes.ts` | PPTX Studio's API (`/api/presentations/templates…`), deck downloads and pictures |
 | `shared/chat-tools.ts` | The `make_presentation` handoff for tools on Auto, and the history note |
-| `src/components/PresentationCards.tsx`, `SlidePicture.tsx`, `SlideWireframe.tsx` | The cards in the chat, a slide's picture, and a layout as boxes |
+| `src/components/PresentationCards.tsx`, `SlideStrip.tsx`, `SlidePicture.tsx`, `SlideWireframe.tsx` | The cards in the chat, the drifting row of a deck's slides, a slide's picture, and a layout as boxes |
 | `src/pptx-studio/` | The studio pages |

@@ -69,6 +69,18 @@ describe("presentation cards", () => {
     expect(document.querySelector(".deck-thumb-empty")).toBeInTheDocument();
   });
 
+  it("shows a free slide by what it holds, without asking for a picture of a layout it does not have", () => {
+    const free: ChatPresentationCard = {
+      ...plan,
+      slides: [{ number: 1, layout: "free", purpose: "Compare the stations", free: true, description: "A slide laid out for this presentation: a chart and a text." }],
+    };
+    render(<PresentationCards cards={[free]} onApprove={() => undefined} />);
+    expect(screen.getByText("laid out for this slide")).toBeInTheDocument();
+    expect(screen.getByText("A slide laid out for this presentation: a chart and a text.")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(document.querySelector(".deck-thumb-empty")).toBeInTheDocument();
+  });
+
   it("offers no button on a plan that is not the one waiting, or while an answer is being written", () => {
     const { rerender } = render(<PresentationCards cards={[plan]} pendingPlanId="plan_2" onApprove={() => undefined} />);
     expect(screen.queryByRole("button", { name: "Create presentation" })).toBeNull();
@@ -80,12 +92,37 @@ describe("presentation cards", () => {
   });
 
   it("links a created deck to its file, shows its slides and lists what to check", () => {
-    render(<PresentationCards cards={[deck]} onApprove={() => undefined} />);
+    render(<PresentationCards cards={[deck]} previews={new Set(["deck_1"])} onApprove={() => undefined} />);
     expect(screen.getByRole("link", { name: "Download" })).toHaveAttribute("href", "/api/presentations/files/demo/deck_1.pptx");
     expect(screen.getByRole("img", { name: "Slide 1. City bikes" })).toHaveAttribute("src", "/api/presentations/files/demo/deck_1/slides/1.svg");
     expect(screen.getByRole("link", { name: "Open slide 1. City bikes" })).toHaveAttribute("href", "/api/presentations/files/demo/deck_1/slides/1.svg");
     expect(screen.getByText(/1 slides · 2\.1 MB · template Demo/)).toBeInTheDocument();
     expect(screen.getByText("1 thing to check in the file")).toBeInTheDocument();
     expect(screen.getByText("slide 1 title: 40 characters, the budget is 36")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Generate preview" })).toBeNull();
+    // The slides stand apart from the card, as bare pictures with no captions.
+    const card = screen.getByRole("region", { name: "Presentation: City bikes" });
+    const slides = screen.getByRole("list", { name: "Slides of City bikes" });
+    expect(card).not.toContainElement(slides);
+    expect(slides.textContent).toBe("");
+  });
+
+  it("draws the slides of a deck from an earlier visit only when asked", async () => {
+    render(<PresentationCards cards={[deck]} onApprove={() => undefined} />);
+    expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByRole("list", { name: "Slides of City bikes" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Generate preview" }));
+    expect(screen.getByRole("img", { name: "Slide 1. City bikes" })).toHaveAttribute("src", "/api/presentations/files/demo/deck_1/slides/1.svg");
+    expect(screen.queryByRole("button", { name: "Generate preview" })).toBeNull();
+    // The button that went away leaves the focus on the card.
+    expect(screen.getByRole("link", { name: "Download" })).toHaveFocus();
+  });
+
+  it("shows the slides of a deck as soon as it is made in this visit", () => {
+    const { rerender } = render(<PresentationCards cards={[deck]} previews={new Set()} onApprove={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Generate preview" })).toBeInTheDocument();
+    rerender(<PresentationCards cards={[deck]} previews={new Set(["deck_1"])} onApprove={() => undefined} />);
+    expect(screen.getByRole("img", { name: "Slide 1. City bikes" })).toBeInTheDocument();
   });
 });

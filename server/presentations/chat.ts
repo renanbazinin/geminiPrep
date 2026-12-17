@@ -28,21 +28,26 @@ type GenerateContentBody = {
   [key: string]: unknown;
 };
 
-/** What the chat model is told about the tools, after the user's own system instruction. */
-export function presentationSystemPrompt(template: { name: string; layouts: string[]; photos: boolean }): string {
+/**
+ * What the chat model is told about the tools, after the user's own system instruction: this app's
+ * own lines, then the lines slotdeck's tools carry (`tools.instructions`). Those change with the
+ * tools, so they are added as they are and not written here (slotdeck docs/chat-tools.md, "The chat
+ * model's system prompt").
+ */
+export function presentationSystemPrompt(template: { name: string; layouts: string[]; photos: boolean }, toolInstructions: string): string {
   return [
-    "You make PowerPoint presentations for the user with the presentation tools.",
-    `- A new presentation starts with ${TOOL_NAMES.plan}. Put every fact, figure and name the user gave, also from attached files, into "topic": the planner sees nothing else of this conversation.`,
-    `- When the user wants a certain kind of slides ("no tables", "only cards"), pass that on in their words in "topic" or "instructions". For a presentation of text only, set "text_only" to true: "image_density": "none" only leaves out photos, and cards, tables and charts stay possible.`,
-    `- After planning or changing a plan, the app shows the user the slides as a card. Do not list the slides again: say in a sentence or two what the plan covers, and ask whether to create it or change it.`,
-    `- Call ${TOOL_NAMES.create} only after the user approved the plan, unless they asked you to create it without a review.`,
-    `- Changes to a plan go to ${TOOL_NAMES.editPlan}; changes to a created presentation go to ${TOOL_NAMES.edit}. Pass the user's request on in their words.`,
-    `- Plans and presentations from earlier turns appear in this conversation as notes that start with "${PRESENTATION_NOTE_PREFIX}". Take ids from there. Never write such a note yourself.`,
-    "- When a presentation is created or changed, the app shows a card with the download button next to your answer. Say in a sentence or two what was made and mention any warnings. Never write a link or a file path, and do not say where on the screen the button is.",
-    "- When a tool returns an error, tell the user what went wrong in plain words.",
-    "- Answer in the user's language.",
-    `The template is "${template.name}". Its layouts: ${template.layouts.join(", ")}.${template.photos ? "" : " Photos are turned off, so decks have no photos."}`,
-  ].join("\n");
+    [
+      "You make PowerPoint presentations for the user with the presentation tools.",
+      `- A new presentation starts with ${TOOL_NAMES.plan}. The planner sees nothing else of this conversation, also not the attached files: what it needs from them goes in the tool's arguments.`,
+      `- After planning or changing a plan, the app shows the user the slides as a card. Do not list the slides again: say in a sentence or two what the plan covers, and ask whether to create it or change it.`,
+      `- Call ${TOOL_NAMES.create} only after the user approved the plan, unless they asked you to create it without a review. Changes to a plan go to ${TOOL_NAMES.editPlan}.`,
+      `- Plans and presentations from earlier turns appear in this conversation as notes that start with "${PRESENTATION_NOTE_PREFIX}". Take ids from there. Never write such a note yourself.`,
+      "- When a presentation is created or changed, the app shows a card with the download button next to your answer. Say in a sentence or two what was made and mention any warnings. Never write a link or a file path, and do not say where on the screen the button is.",
+      "- When a tool returns an error, tell the user what went wrong in plain words.",
+      `The template is "${template.name}". Its layouts: ${template.layouts.join(", ")}.${template.photos ? "" : " Photos are turned off, so decks have no photos."}`,
+    ].join("\n"),
+    toolInstructions.trim(),
+  ].filter(Boolean).join("\n\n");
 }
 
 function progressText(event: GenerateProgress): string {
@@ -74,7 +79,20 @@ export function presentationCard(tool: string, result: ToolResult, template: Sto
   const base = { templateId: template.id, templateName: displayName(template) };
   const summary = typeof output.summary === "string" && output.summary.trim() ? { summary: output.summary.trim() } : {};
   if (result.plan && typeof output.plan_id === "string") {
-    const slides = result.plan.slides.map((slide, index) => ({ number: index + 1, layout: slide.pattern, purpose: slide.purpose }));
+    // A free slide (slotdeck's layout "free") is laid out for its own parts: it has no layout picture,
+    // and the tool's result says in words what it holds.
+    const lines = Array.isArray(output.slides) ? (output.slides as Array<Record<string, unknown> | undefined>) : [];
+    const slides = result.plan.slides.map((slide, index) => {
+      const line = lines[index];
+      const description = line?.free_layout === true && typeof line.layout_description === "string" ? line.layout_description : undefined;
+      return {
+        number: index + 1,
+        layout: slide.pattern,
+        purpose: slide.purpose,
+        ...(line?.free_layout === true ? { free: true as const } : {}),
+        ...(description ? { description } : {}),
+      };
+    });
     return {
       kind: "plan",
       id: output.plan_id,
@@ -229,7 +247,7 @@ export async function proxyPresentationChat(options: {
     name: displayName(chosen),
     layouts: chosen.template.manifest.patterns.map((pattern) => pattern.id),
     photos: Boolean(models.images),
-  });
+  }, main.tools.instructions);
   body.systemInstruction = { role: "system", parts: [{ text: [body.systemInstruction?.parts?.[0]?.text, guidance].filter(Boolean).join("\n\n") }] };
   body.tools = [{ functionDeclarations: main.tools.definitions }];
   body.toolConfig = { functionCallingConfig: { mode: "AUTO" } };

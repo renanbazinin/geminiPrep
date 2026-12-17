@@ -253,7 +253,8 @@ export type ChatPresentationCard = {
   | {
       kind: "plan";
       language?: string;
-      slides: Array<{ number: number; layout: string; purpose: string }>;
+      /** `free`: a slide laid out for its own parts (slotdeck's layout "free"), with `description` saying what it holds. */
+      slides: Array<{ number: number; layout: string; purpose: string; free?: true; description?: string }>;
     }
   | {
       kind: "deck";
