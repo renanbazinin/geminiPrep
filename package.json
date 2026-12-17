@@ -39,7 +39,7 @@
     "react-router-dom": "^7.1.1",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
-    "slotdeck": "0.3.1",
+    "slotdeck": "0.14.2",
     "unpdf": "1.4.0"
   },
   "devDependencies": {
