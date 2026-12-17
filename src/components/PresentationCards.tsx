@@ -54,16 +54,20 @@ function PlanCard({ card, pending, onApprove }: {
       <ol className="deck-plan-slides">
         {card.slides.map((slide) => (
           <li key={slide.number}>
-            {/* The layout with the template's own filler words: the plan's text is not written yet. */}
-            <SlidePicture
-              className="deck-thumb"
-              src={templateLayoutUrl(card.templateId, slide.layout)}
-              alt={`Layout ${slide.layout}`}
-              fallback={<LayoutBoxes templateId={card.templateId} layout={slide.layout} />}
-            />
+            {/* The layout with the template's own filler words: the plan's text is not written yet.
+                A free slide has no layout of the template to show: it is laid out when it is created. */}
+            {slide.free ? <span className="deck-thumb deck-thumb-empty" aria-hidden="true" /> : (
+              <SlidePicture
+                className="deck-thumb"
+                src={templateLayoutUrl(card.templateId, slide.layout)}
+                alt={`Layout ${slide.layout}`}
+                fallback={<LayoutBoxes templateId={card.templateId} layout={slide.layout} />}
+              />
+            )}
             <div>
-              <strong><span className="deck-slide-number">{slide.number}</span>{slide.layout}</strong>
+              <strong><span className="deck-slide-number">{slide.number}</span>{slide.free ? "laid out for this slide" : slide.layout}</strong>
               <p dir="auto">{slide.purpose}</p>
+              {slide.free && slide.description ? <p className="deck-plan-description">{slide.description}</p> : null}
             </div>
           </li>
         ))}

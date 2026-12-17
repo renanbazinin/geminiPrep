@@ -69,6 +69,18 @@ describe("presentation cards", () => {
     expect(document.querySelector(".deck-thumb-empty")).toBeInTheDocument();
   });
 
+  it("shows a free slide by what it holds, without asking for a picture of a layout it does not have", () => {
+    const free: ChatPresentationCard = {
+      ...plan,
+      slides: [{ number: 1, layout: "free", purpose: "Compare the stations", free: true, description: "A slide laid out for this presentation: a chart and a text." }],
+    };
+    render(<PresentationCards cards={[free]} onApprove={() => undefined} />);
+    expect(screen.getByText("laid out for this slide")).toBeInTheDocument();
+    expect(screen.getByText("A slide laid out for this presentation: a chart and a text.")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(document.querySelector(".deck-thumb-empty")).toBeInTheDocument();
+  });
+
   it("offers no button on a plan that is not the one waiting, or while an answer is being written", () => {
     const { rerender } = render(<PresentationCards cards={[plan]} pendingPlanId="plan_2" onApprove={() => undefined} />);
     expect(screen.queryByRole("button", { name: "Create presentation" })).toBeNull();

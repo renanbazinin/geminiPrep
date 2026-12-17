@@ -406,9 +406,17 @@ export function presentationRoutes(options: {
     const deckId = param(req, "deckId");
     if (!/^deck_[A-Za-z0-9]{6,40}$/.test(deckId)) throw new TemplateError(404, "This presentation is not on the server.");
     const templateId = param(req, "templateId");
-    const pptx = await library.store(templateId).get(storeKeys.pptx(deckId));
+    const store = library.store(templateId);
+    const pptx = await store.get(storeKeys.pptx(deckId));
     if (!pptx) throw new TemplateError(404, "This presentation is no longer on the server.");
-    sendPicture(res, await pictures.deckSlide(`${templateId}/${deckId}`, pptx, slideNumber(param(req, "file"))));
+    // The deck's reading direction, else its template's, as slotdeck takes it when it renders.
+    let direction: "ltr" | "rtl" | undefined;
+    try {
+      const deck = await store.get(storeKeys.deck(deckId));
+      direction = deck ? (JSON.parse(Buffer.from(deck).toString("utf8")) as DeckSpec).direction : undefined;
+    } catch { /* Without it each paragraph is drawn by its first letter. */ }
+    direction ??= (await library.get(templateId))?.template.manifest.direction;
+    sendPicture(res, await pictures.deckSlide(`${templateId}/${deckId}`, pptx, slideNumber(param(req, "file")), direction));
   }));
 
   const errors: ErrorRequestHandler = (error, _req, res, next) => {

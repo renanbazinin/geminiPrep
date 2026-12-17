@@ -668,6 +668,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .deck-plan-slides li { display: grid; grid-template-columns: 116px minmax(0, 1fr); align-items: center; gap: 12px; }
 .deck-plan-slides strong { display: flex; align-items: center; gap: 7px; color: var(--muted); font: 600 0.7rem "Cascadia Code", Consolas, monospace; }
 .deck-plan-slides p { margin: 3px 0 0; font-size: 0.82rem; line-height: 1.45; }
+.deck-plan-slides .deck-plan-description { color: var(--muted); font-size: 0.76rem; }
 .deck-slide-number { min-width: 19px; height: 19px; display: inline-grid; place-items: center; padding: 0 5px; border-radius: 6px; background: var(--surface-3); color: var(--text); font-family: "DM Sans", sans-serif; font-size: 0.68rem; }
 .deck-thumb { width: 116px; }
 .deck-thumb-empty { display: block; aspect-ratio: 16 / 9; border: 1px dashed var(--border); border-radius: 5px; }
