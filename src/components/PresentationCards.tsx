@@ -1,9 +1,10 @@
-import { AlertTriangle, Download, LayoutTemplate, Play, Presentation } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertTriangle, Download, Images, LayoutTemplate, Play, Presentation } from "lucide-react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ChatPresentationCard } from "../../shared/contracts";
 import type { TemplateLayouts } from "../../shared/presentations";
 import { deckSlideUrl, fetchTemplateLayouts, templateLayoutUrl } from "../lib/presentations";
 import { SlidePicture } from "./SlidePicture";
+import { SlideStrip } from "./SlideStrip";
 import { SlideWireframe } from "./SlideWireframe";
 
 function fileSize(bytes: number): string {
@@ -82,7 +83,45 @@ function PlanCard({ card, pending, onApprove }: {
   );
 }
 
-function DeckCard({ card }: { card: Extract<ChatPresentationCard, { kind: "deck" }> }) {
+/**
+ * A created deck's slides, drawn from the file: small pictures and nothing else, drifting across
+ * the answer. Each opens larger in a tab of its own. It stands apart from the deck's card, so it
+ * can be shown or left out on its own.
+ */
+function DeckSlides({ card, reveal }: {
+  card: Extract<ChatPresentationCard, { kind: "deck" }>;
+  /** The person asked for it: bring it into view. */
+  reveal: boolean;
+}) {
+  return (
+    <SlideStrip label={`Slides of ${card.title}`} reveal={reveal}>
+      {card.slides.map((slide, index) => {
+        const picture = deckSlideUrl(card.file, slide.number);
+        const name = slide.title ? `${slide.number}. ${slide.title}` : `${slide.number}. ${slide.layout}`;
+        return (
+          <li key={slide.number} style={{ "--deck-slide-index": index } as CSSProperties}>
+            <a href={picture} target="_blank" rel="noreferrer" aria-label={`Open slide ${name}`} draggable={false}>
+              <SlidePicture
+                className="deck-thumb"
+                src={picture}
+                alt={`Slide ${name}`}
+                fallback={<LayoutBoxes templateId={card.templateId} layout={slide.layout} />}
+              />
+            </a>
+          </li>
+        );
+      })}
+    </SlideStrip>
+  );
+}
+
+/** A created deck's card: what it is, its file, and what to check in it. */
+function DeckCard({ card, onPreview }: {
+  card: Extract<ChatPresentationCard, { kind: "deck" }>;
+  /** Set while the slides are not shown: the card then offers to draw them. */
+  onPreview?: () => void;
+}) {
+  const download = useRef<HTMLAnchorElement | null>(null);
   return (
     <section className="deck-card deck-card-file" aria-label={`Presentation: ${card.title}`}>
       <header className="deck-card-head">
@@ -92,31 +131,27 @@ function DeckCard({ card }: { card: Extract<ChatPresentationCard, { kind: "deck"
           <h3 dir="auto">{card.title}</h3>
           <p className="deck-card-meta">{card.slides.length} slides · {fileSize(card.bytes)} · template {card.templateName}</p>
         </div>
-        <a className="primary-button deck-download" href={card.file} download>
-          <Download size={15} /> Download
-        </a>
+        <div className="deck-card-buttons">
+          {onPreview ? (
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={(event) => {
+                const focused = document.activeElement === event.currentTarget;
+                onPreview();
+                // The button goes away: the focus stays on the card, at its other button.
+                if (focused) download.current?.focus({ preventScroll: true });
+              }}
+            >
+              <Images size={15} /> Generate preview
+            </button>
+          ) : null}
+          <a ref={download} className="primary-button deck-download" href={card.file} download>
+            <Download size={15} /> Download
+          </a>
+        </div>
       </header>
       {card.summary ? <p className="deck-card-summary" dir="auto">{card.summary}</p> : null}
-      <ol className="deck-strip" aria-label="Slides">
-        {card.slides.map((slide) => {
-          const picture = deckSlideUrl(card.file, slide.number);
-          const name = slide.title ? `${slide.number}. ${slide.title}` : `${slide.number}. ${slide.layout}`;
-          return (
-            <li key={slide.number} title={name}>
-              {/* The slide itself, drawn from the file. It opens larger in a tab of its own. */}
-              <a href={picture} target="_blank" rel="noreferrer" aria-label={`Open slide ${name}`}>
-                <SlidePicture
-                  className="deck-thumb"
-                  src={picture}
-                  alt={`Slide ${name}`}
-                  fallback={<LayoutBoxes templateId={card.templateId} layout={slide.layout} />}
-                />
-              </a>
-              <span dir="auto"><b>{slide.number}</b> {slide.title ?? slide.layout}</span>
-            </li>
-          );
-        })}
-      </ol>
       {card.warnings?.length ? (
         <details className="deck-warnings">
           <summary><AlertTriangle size={14} /> {card.warnings.length} {card.warnings.length === 1 ? "thing" : "things"} to check in the file</summary>
@@ -127,20 +162,54 @@ function DeckCard({ card }: { card: Extract<ChatPresentationCard, { kind: "deck"
   );
 }
 
+/**
+ * A created deck: its card, and under it its slides. The slides are drawn once, right after the
+ * deck is made; in a conversation opened again the card offers "Generate preview", and the server
+ * draws them only when asked.
+ */
+function DeckResult({ card, preview }: {
+  card: Extract<ChatPresentationCard, { kind: "deck" }>;
+  /** The deck was made in this visit to the conversation: its slides are shown at once. */
+  preview: boolean;
+}) {
+  const [shown, setShown] = useState(preview);
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (preview) setShown(true);
+  }, [preview]);
+  return (
+    <>
+      <DeckCard
+        card={card}
+        {...(shown ? {} : { onPreview: () => {
+          setAsked(true);
+          setShown(true);
+        } })}
+      />
+      {shown ? <DeckSlides card={card} reveal={asked} /> : null}
+    </>
+  );
+}
+
 /** The plans and decks the presentation tools made in one answer. */
-export function PresentationCards({ cards, pendingPlanId, canApprove = true, onApprove }: {
+export function PresentationCards({ cards, pendingPlanId, canApprove = true, previews, onApprove }: {
   cards: ChatPresentationCard[];
   /** The plan the conversation is waiting on, if it is one of these. */
   pendingPlanId?: string;
   /** False while an answer is being written: the waiting plan then shows no button. */
   canApprove?: boolean;
+  /**
+   * The decks made in this visit to the conversation, whose slides are shown at once. Any other
+   * deck offers "Generate preview".
+   */
+  previews?: ReadonlySet<string>;
   onApprove(): void;
 }) {
   return (
     <div className="deck-cards">
       {cards.map((card) => card.kind === "plan"
         ? <PlanCard key={card.id} card={card} pending={card.id === pendingPlanId} {...(card.id === pendingPlanId && canApprove ? { onApprove } : {})} />
-        : <DeckCard key={card.id} card={card} />)}
+        : <DeckResult key={card.id} card={card} preview={previews?.has(card.id) ?? false} />)}
     </div>
   );
 }

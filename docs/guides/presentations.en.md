@@ -26,10 +26,17 @@ There are two parts:
    picture yet, and the card says what it will hold.
 4. Press **Create presentation**, or say what to change in the plan ("add a slide that compares
    the three options in a table").
-5. The created deck appears as a card with pictures of its slides and a **Download** button. A
-   picture opens larger in a tab of its own. Ask for changes in words: "shorten slide 3", "make
-   the text larger", "translate it to Hebrew". Only the slides a change touches are rewritten, and
-   every change makes a new file; earlier ones stay.
+5. The created deck appears as a card with a **Download** button. Under the card, apart from it,
+   are its slides: small bare pictures, drawn once from the file, with no frame, captions or
+   scrollbar. They slide in, then drift slowly from left to right and back to the start, until
+   you drag the row with the mouse, click in it, swipe it, scroll it sideways or press a key in
+   it; then it stays where you put it. Pointing at the row holds it still, scrolling the page past it does not stop it, and with
+   reduced motion set in the system it does not move. A side with more slides beyond it fades
+   out. A slide opens larger in a tab of its own. In a conversation you open again, the card
+   offers **Generate preview** beside **Download** instead, and the slides are drawn only when
+   you press it. Ask for changes in words: "shorten slide 3", "make the text larger", "translate
+   it to Hebrew". Only the slides a change touches are rewritten, and every change makes a new
+   file; earlier ones stay.
 
 "Text only" as a wish is passed on to the planner (`text_only`), which then uses the template's
 plain text layouts and no cards, tables or charts. "No photos" leaves those in.
@@ -167,7 +174,9 @@ They go to the browser only. No model is sent one.
   spacing, boxes that fit their text, hidden background graphics, bullets, right-to-left
   paragraphs and tables, and table cells. What Pagus still draws differently from PowerPoint is
   listed in slotdeck's `docs/preview.md`: a line that just fits may wrap, text in columns, details
-  of native charts, table style colours, rounded corners of pictures.
+  of native charts, table style colours, rounded corners of pictures. Lines in a table cell are
+  spaced by the typeface's own metrics: with a tall typeface such as Heebo, a row of four lines
+  comes out a fifth taller than in a text box.
 - A deck's slides are drawn in the deck's reading direction, so a Hebrew line that starts with a
   Latin word reads right to left in the picture as it does in the file.
 - A picture is made from a file somebody uploaded, so it is served as an image and nothing else:
@@ -279,5 +288,5 @@ real Pagus library.
 | `server/presentations/models.ts` | The text model and photo source for a provider |
 | `server/presentations/routes.ts` | PPTX Studio's API (`/api/presentations/templates…`), deck downloads and pictures |
 | `shared/chat-tools.ts` | The `make_presentation` handoff for tools on Auto, and the history note |
-| `src/components/PresentationCards.tsx`, `SlidePicture.tsx`, `SlideWireframe.tsx` | The cards in the chat, a slide's picture, and a layout as boxes |
+| `src/components/PresentationCards.tsx`, `SlideStrip.tsx`, `SlidePicture.tsx`, `SlideWireframe.tsx` | The cards in the chat, the drifting row of a deck's slides, a slide's picture, and a layout as boxes |
 | `src/pptx-studio/` | The studio pages |

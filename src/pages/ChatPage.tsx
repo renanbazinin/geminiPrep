@@ -127,6 +127,9 @@ async function messageHistory(messages: ChatMessage[]): Promise<ChatStreamReques
     }));
 }
 
+/** No deck of the conversation on screen was made while it was open. */
+const NO_DECKS: ReadonlySet<string> = new Set();
+
 const TOOL_LABELS: Record<ChatToolId, string> = { image: "image", graph: "graph", presentation: "presentation" };
 
 function fileSize(bytes: number): string {
@@ -414,6 +417,14 @@ export function ChatPage() {
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [selectedTool, setSelectedTool] = useState<ChatToolId | null>(null);
+  /**
+   * The decks made while their conversation was the one on screen, since it was last opened. Their
+   * slides are drawn at once; any other deck, as in a conversation opened again or one that was
+   * finished while another was open, offers "Generate preview" instead.
+   */
+  const [livePreviews, setLivePreviews] = useState<{ conversation: string; decks: ReadonlySet<string> }>(
+    () => ({ conversation: activeConversation.id, decks: new Set() }),
+  );
   const abortRef = useRef<AbortController | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -430,6 +441,10 @@ export function ChatPage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [activeConversation.id, messageCount]);
+
+  useEffect(() => {
+    setLivePreviews((live) => live.conversation === activeConversation.id ? live : { conversation: activeConversation.id, decks: new Set() });
+  }, [activeConversation.id]);
 
   useEffect(() => {
     if (pendingConversationRef.current === activeConversation.id) return;
@@ -701,6 +716,11 @@ export function ChatPage() {
         },
         onPresentation(card) {
           presentations.push(card);
+          if (card.kind === "deck") {
+            setLivePreviews((live) => live.conversation === conversationId
+              ? { conversation: conversationId, decks: new Set(live.decks).add(card.id) }
+              : live);
+          }
           updateDebug({
             ...debug,
             response: { ...debug.response, events: [...(debug.response.events ?? []), { event: "presentation", data: card }] },
@@ -1056,6 +1076,7 @@ export function ChatPage() {
                   {message.presentations?.length ? (
                     <PresentationCards
                       cards={message.presentations}
+                      previews={livePreviews.conversation === activeConversation.id ? livePreviews.decks : NO_DECKS}
                       {...(pendingPlanId ? { pendingPlanId } : {})}
                       canApprove={!running && !preparing}
                       onApprove={() => void startWithText("Approved. Create the presentation.", "presentation")}
